@@ -137,21 +137,24 @@ def main(argv: list[str] | None = None) -> int:
                 ph = getattr(out, "phonemes", None)
                 if ph:
                     phonemes_all.append(str(ph))
-                toks = getattr(out, "tokens", None)
-                if toks:
-                    # Best-effort: capture token duration info if present.
-                    for t in toks:
-                        if hasattr(t, "dur") or hasattr(t, "duration"):
-                            dur = getattr(t, "dur", getattr(t, "duration", None))
-                            try:
-                                dur = float(dur) if dur is not None else None
-                            except (TypeError, ValueError):
-                                dur = str(dur)
-                            durs_all.append({
-                                "text": getattr(t, "text", None),
-                                "phonemes": getattr(t, "phonemes", None),
-                                "dur": dur,
-                            })
+                # Kokoro sets start_ts/end_ts (seconds) per token on the
+                # pipeline Result; that is the duration alignment we want.
+                for t in getattr(out, "tokens", None) or []:
+                    tok_ph = getattr(t, "phonemes", None)
+                    if not tok_ph:
+                        continue
+                    start = getattr(t, "start_ts", None)
+                    end = getattr(t, "end_ts", None)
+                    dur = None
+                    if start is not None and end is not None:
+                        dur = round(float(end) - float(start), 6)
+                    durs_all.append({
+                        "text": getattr(t, "text", None),
+                        "phonemes": tok_ph,
+                        "dur": dur,
+                        "start": start,
+                        "end": end,
+                    })
 
             if not audio_parts:
                 print(f"[skip] {sample_id}: no audio generated")

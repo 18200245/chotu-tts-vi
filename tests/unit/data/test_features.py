@@ -119,3 +119,38 @@ def test_extract_features_cli(tmp_path):
     assert len(rows) == 1
     assert rows[0]["feat_path"].endswith("000001.npz")
     assert (out / "features_meta.json").exists()
+
+
+def test_extract_features_resolves_relative_audio_path(tmp_path):
+    # Manifest paths are relative to the manifest directory, not the CWD.
+    wav_dir = tmp_path / "wavs"
+    wav_dir.mkdir()
+    _write_wav(wav_dir / "a.wav", _tone(0.5))
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text(
+        json.dumps({"id": "a", "text": "Hello.", "voice": "af_bella", "audio_path": "wavs/a.wav"}) + "\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "feats"
+    r = subprocess.run(
+        [sys.executable, str(DATA / "extract_features.py"), "--manifest", str(manifest), "--out-dir", str(out)],
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stderr
+    assert (out / "feats" / "a.npz").exists()
+
+
+def test_extract_features_no_audio_manifest_fails_clearly(tmp_path):
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text(
+        json.dumps({"id": "x", "text": "hi", "audio_path": None, "dry_run": True}) + "\n",
+        encoding="utf-8",
+    )
+    r = subprocess.run(
+        [sys.executable, str(DATA / "extract_features.py"), "--manifest", str(manifest), "--out-dir", str(tmp_path / "o")],
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode != 0
+    assert "No rows with audio" in r.stderr

@@ -98,6 +98,16 @@ def main(argv: list[str] | None = None) -> int:
     if not rows:
         raise SystemExit(f"Empty manifest: {manifest}")
 
+    # Paths in the manifest are relative to the manifest's directory (the
+    # pipeline output dir), not to the current working directory.
+    manifest_dir = manifest.resolve().parent
+    for row in rows:
+        audio_path = row.get("audio_path")
+        if audio_path:
+            p = Path(audio_path)
+            if not p.is_absolute():
+                row["audio_path"] = str(manifest_dir / p)
+
     vocab_path = Path(args.vocab) if args.vocab else get_vocab_path()
     prepared = []
     for row in rows:
@@ -113,6 +123,12 @@ def main(argv: list[str] | None = None) -> int:
         if int(durs.sum()) != t80:
             raise ValueError(f"{row.get('id')}: durations sum {int(durs.sum())} != frames {t80}")
         prepared.append((row, voice, spk_id, ids, wav, t80, durs))
+
+    if not prepared:
+        raise SystemExit(
+            f"No rows with audio in {manifest} (all rows were skipped). "
+            "Run the pipeline without --dry-run first."
+        )
 
     # Energy normalization stats over the whole set.
     energies = [compute_log_energy_80hz(p[4], p[5]) for p in prepared]

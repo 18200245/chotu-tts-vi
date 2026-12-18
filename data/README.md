@@ -17,11 +17,11 @@ This folder contains the v0.3 data-prep pipeline (code-only; no datasets/weights
 
 ## Status
 
-- `generate_kokoro_dataset.py` — implemented (text-only CSV input; `--dry-run` for testing)
+- `generate_kokoro_dataset.py` — implemented (text-only CSV input; `--dry-run` for testing; captures per-token durations from Kokoro's `start_ts`/`end_ts`)
 - `align_kokoro_durations.py` — implemented (alignment passthrough from Kokoro metadata)
 - `build_manifest.py` — implemented
 - `run_pipeline.py` — implemented (supports `--dry-run`)
-- `extract_features.py` — contract stub (wire to the v0.3 training feature recipe)
+- `extract_features.py` — implemented (80 Hz features matching the training contract)
 
 ## Notes
 

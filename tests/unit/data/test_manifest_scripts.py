@@ -33,6 +33,45 @@ def test_read_text_csv_no_header(tmp_path):
         sys.path.pop(0)
 
 
+def test_generate_captures_kokoro_durations(tmp_path, monkeypatch):
+    import numpy as np
+
+    sys.path.insert(0, str(DATA))
+    try:
+        import generate_kokoro_dataset as gen
+
+        class _Tok:
+            def __init__(self, text, phonemes, start, end):
+                self.text, self.phonemes = text, phonemes
+                self.start_ts, self.end_ts = start, end
+
+        class _Out:
+            def __init__(self):
+                self.audio = np.zeros(2400, dtype=np.float32)
+                self.phonemes = "h@l"
+                self.tokens = [_Tok("hello", "h@l", 0.1, 0.4), _Tok(" ", None, None, None)]
+
+        class _FakePipe:
+            def __call__(self, text, voice=None, speed=1.0):
+                yield _Out()
+
+        monkeypatch.setattr(gen, "_load_kokoro", lambda voice, lang_code="a": _FakePipe())
+        csv = tmp_path / "t.csv"
+        csv.write_text("text\nhello\n", encoding="utf-8")
+        out = tmp_path / "out"
+        assert gen.main(["--input", str(csv), "--out-dir", str(out)]) == 0
+
+        rows = [json.loads(line) for line in (out / "metadata.jsonl").read_text(encoding="utf-8").splitlines() if line]
+        durs = rows[0]["durations"]
+        assert len(durs) == 1  # token without phonemes is skipped
+        assert durs[0]["phonemes"] == "h@l"
+        assert durs[0]["dur"] == 0.3
+        assert durs[0]["start"] == 0.1 and durs[0]["end"] == 0.4
+        assert (out / "wavs" / "000001.wav").exists()
+    finally:
+        sys.path.pop(0)
+
+
 def test_pipeline_dry_run(tmp_path):
     out = tmp_path / "out"
     r = subprocess.run(
