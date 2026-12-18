@@ -1,12 +1,52 @@
-"""Run the full v0.3 data pipeline end-to-end.
+"""Run the v0.3 data pipeline end-to-end.
 
-TODO: orchestrate generate -> align -> extract -> manifest.
+Steps:
+  1) generate_kokoro_dataset.py  (text.csv -> wavs + metadata.jsonl)
+  2) align_kokoro_durations.py   (metadata.jsonl -> alignment.jsonl)
+  3) build_manifest.py           (metadata.jsonl -> manifest.jsonl)
+
+Feature extraction is separate (extract_features.py) because it depends on the
+model/training feature format.
+
+Usage:
+  python scripts/data/run_pipeline.py --input scripts/data/text.example.csv --out-dir out_data --voice af_heart
 """
 from __future__ import annotations
 
+import argparse
+import subprocess
+import sys
+from pathlib import Path
 
-def main() -> int:
-    raise NotImplementedError("Pipeline orchestrator scaffolded; implementation pending.")
+
+def run(cmd: list[str]) -> None:
+    print("+", " ".join(cmd), flush=True)
+    r = subprocess.run(cmd)
+    if r.returncode != 0:
+        raise SystemExit(r.returncode)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--input", required=True, help="text-only CSV")
+    ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--voice", default="af_heart")
+    ap.add_argument("--lang-code", default="a")
+    ap.add_argument("--speed", type=float, default=1.0)
+    ap.add_argument("--limit", type=int, default=0)
+    args = ap.parse_args(argv)
+
+    root = Path(__file__).resolve().parent
+    py = sys.executable
+    out = Path(args.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    run([py, str(root / "generate_kokoro_dataset.py"), "--input", args.input, "--out-dir", str(out),
+         "--voice", args.voice, "--lang-code", args.lang_code, "--speed", str(args.speed), "--limit", str(args.limit)])
+    run([py, str(root / "align_kokoro_durations.py"), "--meta", str(out / "metadata.jsonl"), "--out", str(out / "alignment.jsonl")])
+    run([py, str(root / "build_manifest.py"), "--meta", str(out / "metadata.jsonl"), "--out", str(out / "manifest.jsonl")])
+    print(f"[done] pipeline outputs in {out}")
+    return 0
 
 
 if __name__ == "__main__":
