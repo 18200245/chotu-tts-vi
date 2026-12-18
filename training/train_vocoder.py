@@ -203,14 +203,15 @@ def main(argv: list[str] | None = None) -> int:
         opt_g.step()
 
         if (step + 1) % args.log_every == 0:
+            v = lambda x: round(x.detach().item(), 4)  # noqa: E731
             rec = {
                 "step": step + 1,
-                "g": round(float(g_loss), 4),
-                "d": round(float(d_loss), 4),
-                "adv": round(float(l_adv), 4),
-                "fm": round(float(l_fm), 4),
-                "mel": round(float(l_mel), 4),
-                "spec": round(float(l_spec), 4),
+                "g": v(g_loss),
+                "d": v(d_loss),
+                "adv": v(l_adv),
+                "fm": v(l_fm),
+                "mel": v(l_mel),
+                "spec": v(l_spec),
                 "elapsed_s": round(time.perf_counter() - t0, 1),
             }
             with log_path.open("a", encoding="utf-8") as f:

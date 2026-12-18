@@ -170,11 +170,11 @@ def main(argv: list[str] | None = None) -> int:
 
         if (step + 1) % cfg.log_every == 0:
             el = time.perf_counter() - t0
-            rec = {"step": step + 1, "loss": float(loss), "elapsed_s": round(el, 1), **parts}
+            rec = {"step": step + 1, "loss": loss.detach().item(), "elapsed_s": round(el, 1), **parts}
             with log_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(rec) + "\n")
             print(
-                f"[step {step + 1:5d}] loss={float(loss):.4f} dur={parts['dur']:.4f} "
+                f"[step {step + 1:5d}] loss={rec['loss']:.4f} dur={parts['dur']:.4f} "
                 f"mcep={parts['mcep']:.4f} lf0={parts['lf0']:.4f} e={parts['energy']:.4f}",
                 flush=True,
             )
