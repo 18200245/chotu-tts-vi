@@ -89,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--sample-rate", type=int, default=24000)
     ap.add_argument("--limit", type=int, default=0, help="Optional limit for smoke tests (0 = all)")
+    ap.add_argument("--dry-run", action="store_true", help="Write metadata only (no Kokoro/audio). Useful for testing pipeline.")
     args = ap.parse_args(argv)
 
     in_path = Path(args.input)
@@ -103,16 +104,39 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"No texts found in {in_path}")
 
     shutil.copy2(in_path, out_dir / "text.csv")
-    pipe = _load_kokoro(args.voice, lang_code=args.lang_code)
+
+    pipe = None
+    if not args.dry_run:
+        pipe = _load_kokoro(args.voice, lang_code=args.lang_code)
 
     meta_path = out_dir / "metadata.jsonl"
     with meta_path.open("w", encoding="utf-8") as mf:
         for i, text in enumerate(texts, start=1):
             sample_id = f"{i:06d}"
+
+            if args.dry_run:
+                row = {
+                    "id": sample_id,
+                    "text": text,
+                    "voice": args.voice,
+                    "lang_code": args.lang_code,
+                    "speed": args.speed,
+                    "wav": f"wavs/{sample_id}.wav",
+                    "sample_rate": args.sample_rate,
+                    "duration_s": None,
+                    "phonemes": None,
+                    "durations": None,
+                    "dry_run": True,
+                }
+                mf.write(json.dumps(row, ensure_ascii=False) + "\n")
+                print(f"[dry-run] {sample_id} {text[:60]}")
+                continue
+
             # Kokoro yields chunks; collect audio and any alignment info.
             audio_parts: list[np.ndarray] = []
             phonemes_all: list[str] = []
             durs_all: list[Any] = []
+            assert pipe is not None
             for out in pipe(text, voice=args.voice, speed=args.speed):
                 # kokoro.KPipeline yields objects with .audio and often .phonemes / .tokens
                 audio = getattr(out, "audio", None)

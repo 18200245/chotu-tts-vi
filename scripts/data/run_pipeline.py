@@ -34,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lang-code", default="a")
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
 
     root = Path(__file__).resolve().parent
@@ -41,8 +42,11 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    run([py, str(root / "generate_kokoro_dataset.py"), "--input", args.input, "--out-dir", str(out),
-         "--voice", args.voice, "--lang-code", args.lang_code, "--speed", str(args.speed), "--limit", str(args.limit)])
+    cmd = [py, str(root / "generate_kokoro_dataset.py"), "--input", args.input, "--out-dir", str(out),
+           "--voice", args.voice, "--lang-code", args.lang_code, "--speed", str(args.speed), "--limit", str(args.limit)]
+    if args.dry_run:
+        cmd.append("--dry-run")
+    run(cmd)
     run([py, str(root / "align_kokoro_durations.py"), "--meta", str(out / "metadata.jsonl"), "--out", str(out / "alignment.jsonl")])
     run([py, str(root / "build_manifest.py"), "--meta", str(out / "metadata.jsonl"), "--out", str(out / "manifest.jsonl")])
     print(f"[done] pipeline outputs in {out}")
