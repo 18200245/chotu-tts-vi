@@ -23,6 +23,8 @@ class TrainConfig:
     seed: int = 0
     resume: Path | None = None
     model_cfg: dict[str, Any] = field(default_factory=dict)
+    stage: int = 3
+    dur_loss: str = "mse"
 
     # Loss weights
     w_dur: float = 1.0

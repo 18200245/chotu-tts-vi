@@ -46,6 +46,28 @@ def delta_std_loss(
     return l1 + 0.5 * l_delta + 0.5 * l_std
 
 
-def duration_loss(log_dur: torch.Tensor, durs: torch.Tensor, p_mask: torch.Tensor) -> torch.Tensor:
+def duration_loss(
+    log_dur: torch.Tensor, durs: torch.Tensor, p_mask: torch.Tensor, mode: str = "mse"
+) -> torch.Tensor:
+    """Duration loss on log-frames. mode: 'mse' (default, v0.3 recipe) or 'l1'."""
     target = torch.log(durs.clamp(min=1).to(torch.float32))
-    return masked_l1(log_dur, target, p_mask)
+    if mode == "l1":
+        return masked_l1(log_dur, target, p_mask)
+    return masked_mse(log_dur, target, p_mask)
+
+
+def duration_metrics(
+    log_dur: torch.Tensor, durs: torch.Tensor, p_mask: torch.Tensor
+) -> dict[str, float]:
+    """Alignment similarity to GT durations (frames): MAE, Pearson r, total ratio."""
+    pred = torch.exp(log_dur) * p_mask
+    gt = durs.to(torch.float32) * p_mask
+    mae = float(masked_l1(pred, gt, p_mask))
+    a = pred[p_mask > 0].flatten()
+    b = gt[p_mask > 0].flatten()
+    if a.numel() > 1 and a.std() > 0 and b.std() > 0:
+        r = float(torch.corrcoef(torch.stack([a, b]))[0, 1])
+    else:
+        r = 0.0
+    total_ratio = float(pred.sum() / gt.sum().clamp(min=1.0))
+    return {"dur_mae": mae, "dur_r": r, "dur_ratio": total_ratio}

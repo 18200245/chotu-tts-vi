@@ -8,7 +8,7 @@ import torch
 
 from training import train as train_mod
 from training.dataset import build_batch, frame_positions, load_manifest
-from training.losses import delta_std_loss, duration_loss, masked_l1
+from training.losses import delta_std_loss, duration_loss, duration_metrics, masked_l1
 
 
 def _make_sample(tmp_path, idx: int, p: int = 8, frames: int = 40):
@@ -119,7 +119,7 @@ def test_train_smoke_and_resume(tmp_path):
             "--val-fraction", "0.5",
         ]
     )
-    ckpt = out / "checkpoints" / "v03_s1_latest.pt"
+    ckpt = out / "checkpoints" / "v03_s3_latest.pt"
     assert ckpt.exists()
     saved = torch.load(ckpt, map_location="cpu", weights_only=False)
     assert saved["step"] == 3
@@ -142,7 +142,7 @@ def test_train_smoke_and_resume(tmp_path):
             "--resume", str(ckpt),
         ]
     )
-    resumed = torch.load(out / "checkpoints" / "v03_s1_latest.pt", map_location="cpu", weights_only=False)
+    resumed = torch.load(out / "checkpoints" / "v03_s3_latest.pt", map_location="cpu", weights_only=False)
     assert resumed["step"] == 5
 
 
@@ -151,3 +151,73 @@ def test_missing_feat_path_errors(tmp_path):
     manifest.write_text(json.dumps({"id": "x", "text": "hi"}) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="feat_path"):
         build_batch(load_manifest(manifest), crop_frames=8, rng=np.random.default_rng(0))
+
+
+def test_duration_loss_mse_default():
+    pred = torch.zeros(1, 2)
+    durs = torch.ones(1, 2, dtype=torch.long)
+    mask = torch.ones(1, 2)
+    assert duration_loss(pred, durs, mask).item() == pytest.approx(0.0)
+    pred = torch.full((1, 2), 1.0)
+    assert duration_loss(pred, durs, mask).item() == pytest.approx(1.0)  # MSE
+    assert duration_loss(pred, durs, mask, mode="l1").item() == pytest.approx(1.0)
+
+
+def test_duration_metrics_perfect_prediction():
+    durs = torch.tensor([[2, 3, 5]])
+    log_dur = torch.log(durs.float())
+    m = duration_metrics(log_dur, durs, torch.ones(1, 3))
+    assert m["dur_mae"] == pytest.approx(0.0, abs=1e-5)
+    assert m["dur_r"] == pytest.approx(1.0, abs=1e-4)
+    assert m["dur_ratio"] == pytest.approx(1.0)
+
+
+TINY_PRED = {
+    "enc_dim": 16, "enc_heads": 2, "enc_loops": 1, "enc_window": 4, "enc_lookahead": 1,
+    "dec_dim": 16, "dec_heads": 2, "dec_loops": 1, "dec_window": 4, "dec_lookahead": 1,
+}
+
+
+def test_stage1_freezes_all_but_dur_head():
+    from models.v03 import ChotuV03Predictor
+
+    model = ChotuV03Predictor(TINY_PRED)
+    trainable = train_mod._apply_stage_freezing(model, 1)
+    assert trainable
+    assert all(n.startswith("dur_head") for n in trainable)
+    assert not any(p.requires_grad for n, p in model.named_parameters() if not n.startswith("dur_head"))
+
+
+def test_stage3_freezes_voice_table_only():
+    from models.v03 import ChotuV03Predictor
+
+    model = ChotuV03Predictor(TINY_PRED)
+    trainable = train_mod._apply_stage_freezing(model, 3)
+    assert not any(n.startswith("voice_table") for n in trainable)
+    assert any(n.startswith("encoder") for n in trainable)
+    assert any(n.startswith("decoder") for n in trainable)
+    assert any(n.startswith("dur_head") for n in trainable)
+
+
+def test_train_stage1_smoke(tmp_path):
+    manifest, _ = _make_manifest(tmp_path, 2)
+    out = tmp_path / "run"
+    train_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(out),
+            "--stage", "1",
+            "--steps", "1",
+            "--batch-size", "1",
+            "--crop-frames", "8",
+            "--save-every", "1",
+            "--log-every", "1",
+            "--val-every", "1",
+            "--val-fraction", "0.5",
+        ]
+    )
+    ckpt = out / "checkpoints" / "v03_s1_latest.pt"
+    assert ckpt.exists()
+    rec = json.loads((out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert set(rec) >= {"step", "loss", "dur"}
+    assert np.isfinite(rec["dur"])

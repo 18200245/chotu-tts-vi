@@ -23,6 +23,7 @@ from training.dataset import build_batch, load_manifest
 from training.losses import (
     delta_std_loss,
     duration_loss,
+    duration_metrics,
     masked_bce_logits,
     masked_l1,
     masked_mse,
@@ -40,30 +41,53 @@ def _split(rows: list[dict], val_fraction: float, seed: int) -> tuple[list[dict]
     return train, val
 
 
-def _forward_loss(model: ChotuV03Predictor, batch: dict[str, torch.Tensor], cfg: TrainConfig):
-    ids = batch["ids"]
-    p_mask = batch["p_mask"]
-    durs = batch["durs"]
-    f_mask = batch["f_mask"]
+def _apply_stage_freezing(model: ChotuV03Predictor, stage: int) -> list[str]:
+    """Stage 1: duration head only. Stage 3: everything but the voice table."""
+    for name, p in model.named_parameters():
+        if stage == 1:
+            p.requires_grad_(name.startswith("dur_head"))
+        else:
+            p.requires_grad_(not name.startswith("voice_table"))
+    return [n for n, p in model.named_parameters() if p.requires_grad]
 
-    enc, log_dur = model.encode_phonemes(ids, batch["spk"], p_mask=p_mask)
-    l_dur = duration_loss(log_dur, durs.long(), p_mask)
 
-    # Batched phoneme -> frame expansion using precomputed p2f/pos.
+def predictor_outputs(model: ChotuV03Predictor, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """Run the predictor up to frame-level acoustic outputs (shared by stages 3/4)."""
+    enc, log_dur = model.encode_phonemes(
+        batch["ids"], batch["spk"], p_mask=batch["p_mask"]
+    )
     exp_enc = torch.gather(
         enc, 1, batch["p2f"].unsqueeze(-1).expand(-1, -1, enc.shape[-1])
     )
     dec_spk = model.get_dec_spk(batch["spk"])
-    lf0_p, voi_p, mcep_p, bap_p, lat_p, e_p = model.decode_frames_voice(
-        exp_enc, batch["pos"], dec_spk, f_mask=f_mask
+    lf0, voi, mcep, bap, lat, energy = model.decode_frames_voice(
+        exp_enc, batch["pos"], dec_spk, f_mask=batch["f_mask"]
     )
+    return {
+        "log_dur": log_dur,
+        "lf0": lf0,
+        "voi": voi,
+        "mcep": mcep,
+        "bap": bap,
+        "latent": lat,
+        "energy": energy,
+        "dec_spk": dec_spk,
+    }
 
-    l_mcep = masked_l1(mcep_p, batch["mcep"], f_mask)
-    l_lf0 = delta_std_loss(lf0_p, batch["lf0"], f_mask * (batch["voi"] > 0.5).float())
-    l_energy = delta_std_loss(e_p, batch["energy"], f_mask)
-    l_bap = masked_bce_logits(bap_p, batch["bap"], f_mask)
-    l_voi = masked_bce_logits(voi_p.clamp(1e-4, 1 - 1e-4).logit(), batch["voi"], f_mask)
-    l_latent = masked_mse(lat_p, torch.zeros_like(lat_p), f_mask)
+
+def _loss_from_outputs(
+    out: dict[str, torch.Tensor], batch: dict[str, torch.Tensor], cfg: TrainConfig
+):
+    f_mask = batch["f_mask"]
+    l_dur = duration_loss(out["log_dur"], batch["durs"].long(), batch["p_mask"], cfg.dur_loss)
+    l_mcep = masked_l1(out["mcep"], batch["mcep"], f_mask)
+    l_lf0 = delta_std_loss(out["lf0"], batch["lf0"], f_mask * (batch["voi"] > 0.5).float())
+    l_energy = delta_std_loss(out["energy"], batch["energy"], f_mask)
+    l_bap = masked_bce_logits(out["bap"], batch["bap"], f_mask)
+    l_voi = masked_bce_logits(
+        out["voi"].clamp(1e-4, 1 - 1e-4).logit(), batch["voi"], f_mask
+    )
+    l_latent = masked_mse(out["latent"], torch.zeros_like(out["latent"]), f_mask)
 
     total = (
         cfg.w_dur * l_dur
@@ -84,6 +108,27 @@ def _forward_loss(model: ChotuV03Predictor, batch: dict[str, torch.Tensor], cfg:
         "latent": float(l_latent.detach()),
     }
     return total, parts
+
+
+def _forward_loss(model: ChotuV03Predictor, batch: dict[str, torch.Tensor], cfg: TrainConfig):
+    if cfg.stage == 1:
+        # Duration head only: no need to run the decoder.
+        _, log_dur = model.encode_phonemes(
+            batch["ids"], batch["spk"], p_mask=batch["p_mask"]
+        )
+        l_dur = duration_loss(log_dur, batch["durs"].long(), batch["p_mask"], cfg.dur_loss)
+        return cfg.w_dur * l_dur, {"dur": float(l_dur.detach())}
+    out = predictor_outputs(model, batch)
+    return _loss_from_outputs(out, batch, cfg)
+
+
+def _val_metrics(model: ChotuV03Predictor, batch: dict[str, torch.Tensor], cfg: TrainConfig):
+    """Stage 1 reports alignment similarity; other stages report the loss."""
+    if cfg.stage == 1:
+        _, log_dur = model.encode_phonemes(batch["ids"], batch["spk"], p_mask=batch["p_mask"])
+        return duration_metrics(log_dur, batch["durs"].long(), batch["p_mask"])
+    loss, parts = _forward_loss(model, batch, cfg)
+    return {"loss": float(loss), **parts}
 
 
 def _save_ckpt(path: Path, model, opt, step: int, cfg: TrainConfig) -> None:
@@ -107,6 +152,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--steps", type=int, default=1000)
     ap.add_argument("--batch-size", type=int, default=2)
     ap.add_argument("--crop-frames", type=int, default=96)
+    ap.add_argument("--stage", type=int, choices=[1, 3], default=3,
+                    help="1: duration head only; 3: predictor with latent (voice table frozen)")
+    ap.add_argument("--dur-loss", choices=["mse", "l1"], default="mse")
     ap.add_argument("--lr", type=float, default=1e-4)
     ap.add_argument("--save-every", type=int, default=100)
     ap.add_argument("--log-every", type=int, default=10)
@@ -124,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
         batch_size=args.batch_size,
         crop_frames=args.crop_frames,
         lr=args.lr,
+        stage=args.stage,
+        dur_loss=args.dur_loss,
         save_every=args.save_every,
         log_every=args.log_every,
         val_every=args.val_every,
@@ -139,7 +189,17 @@ def main(argv: list[str] | None = None) -> int:
     train_rows, val_rows = _split(rows, cfg.val_fraction, cfg.seed)
 
     model = ChotuV03Predictor(cfg.model_cfg).to(cfg.device).train()
-    opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+    trainable = _apply_stage_freezing(model, cfg.stage)
+    print(
+        f"[stage {cfg.stage}] trainable: {len(trainable)} tensors "
+        f"({', '.join(sorted({n.split('.')[0] for n in trainable}))})",
+        flush=True,
+    )
+    opt = torch.optim.AdamW(
+        [p for p in model.parameters() if p.requires_grad],
+        lr=cfg.lr,
+        weight_decay=cfg.weight_decay,
+    )
     start_step = 0
 
     if cfg.resume is not None:
@@ -173,25 +233,23 @@ def main(argv: list[str] | None = None) -> int:
             rec = {"step": step + 1, "loss": loss.detach().item(), "elapsed_s": round(el, 1), **parts}
             with log_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(rec) + "\n")
-            print(
-                f"[step {step + 1:5d}] loss={rec['loss']:.4f} dur={parts['dur']:.4f} "
-                f"mcep={parts['mcep']:.4f} lf0={parts['lf0']:.4f} e={parts['energy']:.4f}",
-                flush=True,
-            )
+            detail = " ".join(f"{k}={val:.4f}" for k, val in parts.items())
+            print(f"[step {step + 1:5d}] loss={rec['loss']:.4f} {detail}", flush=True)
 
         if (step + 1) % cfg.save_every == 0 or (step + 1) == cfg.steps:
-            path = ckpt_dir / f"v03_s1_step{step + 1}.pt"
+            path = ckpt_dir / f"v03_s{cfg.stage}_step{step + 1}.pt"
             _save_ckpt(path, model, opt, step + 1, cfg)
-            _save_ckpt(ckpt_dir / "v03_s1_latest.pt", model, opt, step + 1, cfg)
+            _save_ckpt(ckpt_dir / f"v03_s{cfg.stage}_latest.pt", model, opt, step + 1, cfg)
             print(f"[save] {path}", flush=True)
 
         if (step + 1) % cfg.val_every == 0:
             model.eval()
             with torch.inference_mode():
                 vb = build_batch(val_rows, cfg.crop_frames, np.random.default_rng(0))
-                v_loss, v_parts = _forward_loss(model, vb, cfg)
+                v = _val_metrics(model, vb, cfg)
             model.train()
-            print(f"[val {step + 1:5d}] loss={float(v_loss):.4f} {v_parts}", flush=True)
+            metrics = " ".join(f"{k}={v_:.4f}" for k, v_ in v.items())
+            print(f"[val {step + 1:5d}] {metrics}", flush=True)
 
     print(
         f"[done] steps={cfg.steps} elapsed={time.perf_counter() - t0:.1f}s "

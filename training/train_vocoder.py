@@ -1,15 +1,21 @@
-"""Chotu-TTS v0.3 vocoder GAN training (HiFi-GAN style).
+"""Chotu-TTS v0.3 vocoder / end-to-end training.
 
-Trains the v0.3 vocoder to reconstruct waveform from acoustic features using:
-  - reconstruction: multi-resolution STFT L1 + mel L1
-  - adversarial: hinge GAN (MPD + MRD) with feature matching
+Stages (v0.3 recipe):
+  2: vocoder only      - GAN + reconstruction + WSS + UTMOS
+  4: end-to-end        - full predictor + vocoder, nothing frozen,
+                         predictor loss + GAN + reconstruction + WSS + UTMOS
+
+(WSS = WeSpeaker speaker similarity; UTMOS = predicted MOS. Both are optional
+and lazy: pass --w-wss / --w-utmos > 0 to enable.)
 
 Data comes from the same manifest contract as training/train.py (feat npz +
-audio_path). The latent input is zeros in this standalone vocoder stage; joint
-predictor+vocoder fine-tuning can come later.
+audio_path). Usage:
 
-Usage:
-    python training/train_vocoder.py --manifest out/manifest.jsonl --out-dir runs/v03_voc
+    python training/train_vocoder.py --manifest out/manifest_with_feats.jsonl \\
+        --out-dir runs/v03_s2 --stage 2 --steps 1000
+
+    python training/train_vocoder.py --manifest out/manifest_with_feats.jsonl \\
+        --out-dir runs/v03_s4 --stage 4 --init-predictor runs/v03_s3/checkpoints/v03_s3_latest.pt
 """
 from __future__ import annotations
 
@@ -22,7 +28,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from models.v03 import ChotuV03Vocoder
+from models.v03 import ChotuV03Predictor, ChotuV03Vocoder
+from training.config import TrainConfig
 from training.dataset import HOP_80HZ, build_vocoder_batch, load_manifest
 from training.discriminators import (
     CombinedDiscriminators,
@@ -30,8 +37,11 @@ from training.discriminators import (
     feature_matching_loss,
     gen_hinge_loss,
 )
+from training.perceptual import PerceptualLosses
+from training.train import _loss_from_outputs, predictor_outputs
 
 FS = 24000
+DEC_SPK_DIM = 128
 
 
 def _mel_basis(n_mels: int = 80, n_fft: int = 1024, sr: int = FS) -> torch.Tensor:
@@ -76,27 +86,17 @@ def _spectral_l1(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     return loss / 3
 
 
-def _save(path: Path, voc, spk_emb, disc, opt_g, opt_d, step: int, cfg: dict) -> None:
+def _save(path: Path, state: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {
-            "step": step,
-            "vocoder_config": voc.config() if hasattr(voc, "config") else {},
-            "vocoder_state_dict": voc.state_dict(),
-            "spk_emb_state_dict": spk_emb.state_dict(),
-            "disc_state_dict": disc.state_dict(),
-            "opt_g_state_dict": opt_g.state_dict(),
-            "opt_d_state_dict": opt_d.state_dict(),
-            "train_config": cfg,
-        },
-        path,
-    )
+    torch.save(state, path)
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Train Chotu-TTS v0.3 vocoder (GAN)")
+    ap = argparse.ArgumentParser(description="Train Chotu-TTS v0.3 vocoder / E2E")
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--stage", type=int, choices=[2, 4], default=2,
+                    help="2: vocoder only; 4: end-to-end (predictor + vocoder)")
     ap.add_argument("--steps", type=int, default=1000)
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--crop-frames", type=int, default=64)
@@ -108,10 +108,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", default=None)
     ap.add_argument("--init-ckpt", default=None, help="Optional .pt with vocoder_state_dict to initialize")
+    ap.add_argument("--init-predictor", default=None, help="Stage 4: predictor checkpoint (e.g. stage 3 output)")
     ap.add_argument("--w-adv", type=float, default=1.0)
     ap.add_argument("--w-fm", type=float, default=1.0)
     ap.add_argument("--w-mel", type=float, default=2.0)
     ap.add_argument("--w-spec", type=float, default=1.0)
+    ap.add_argument("--w-pred", type=float, default=1.0, help="Stage 4: predictor feature/duration loss weight")
+    ap.add_argument("--w-wss", type=float, default=0.0, help="Speaker-similarity loss weight (0 = off)")
+    ap.add_argument("--w-utmos", type=float, default=0.0, help="UTMOS loss weight (0 = off)")
     args = ap.parse_args(argv)
 
     torch.manual_seed(args.seed)
@@ -123,14 +127,23 @@ def main(argv: list[str] | None = None) -> int:
     log_path = out_dir / "train_log.jsonl"
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    num_speakers = max(int(r.get("spk_id", 0)) for r in rows) + 1
     voc = ChotuV03Vocoder().to(args.device).train()
     disc = CombinedDiscriminators().to(args.device).train()
-    # Training-side speaker embedding (the released model's voice_table supplies
-    # these vectors at inference time).
-    spk_emb = torch.nn.Embedding(8, 128).to(args.device)
-    opt_g = torch.optim.AdamW(
-        list(voc.parameters()) + list(spk_emb.parameters()), lr=args.lr_g, betas=(0.8, 0.99)
-    )
+
+    spk_emb = None
+    predictor = None
+    gen_params = list(voc.parameters())
+    if args.stage == 2:
+        # Training-side speaker table; at inference the decoder uses the
+        # model's voice_table (defined by the data the user provides).
+        spk_emb = torch.nn.Embedding(num_speakers, DEC_SPK_DIM).to(args.device)
+        gen_params += list(spk_emb.parameters())
+    else:
+        predictor = ChotuV03Predictor().to(args.device).train()
+        gen_params += list(predictor.parameters())
+
+    opt_g = torch.optim.AdamW(gen_params, lr=args.lr_g, betas=(0.8, 0.99))
     opt_d = torch.optim.AdamW(disc.parameters(), lr=args.lr_d, betas=(0.8, 0.99))
     start_step = 0
 
@@ -140,16 +153,41 @@ def main(argv: list[str] | None = None) -> int:
         missing, unexpected = voc.load_state_dict(sd, strict=False)
         print(f"[init] {args.init_ckpt}: missing={len(missing)} unexpected={len(unexpected)}", flush=True)
 
+    if args.init_predictor:
+        ck = torch.load(args.init_predictor, map_location="cpu", weights_only=False)
+        sd = ck.get("model_state_dict") or ck.get("predictor_state_dict") or ck
+        missing, unexpected = predictor.load_state_dict(sd, strict=False)
+        print(
+            f"[init-predictor] {args.init_predictor}: missing={len(missing)} unexpected={len(unexpected)}",
+            flush=True,
+        )
+
     if args.resume:
         ck = torch.load(args.resume, map_location="cpu", weights_only=False)
         voc.load_state_dict(ck["vocoder_state_dict"])
-        if "spk_emb_state_dict" in ck:
+        if spk_emb is not None and "spk_emb_state_dict" in ck:
             spk_emb.load_state_dict(ck["spk_emb_state_dict"])
+        if predictor is not None and "predictor_state_dict" in ck:
+            predictor.load_state_dict(ck["predictor_state_dict"])
         disc.load_state_dict(ck["disc_state_dict"])
         opt_g.load_state_dict(ck["opt_g_state_dict"])
         opt_d.load_state_dict(ck["opt_d_state_dict"])
         start_step = int(ck.get("step", 0))
         print(f"[resume] {args.resume} @ step {start_step}", flush=True)
+
+    perceptual = None
+    if args.w_wss > 0 or args.w_utmos > 0:
+        perceptual = PerceptualLosses(
+            device=args.device, wss=args.w_wss > 0, utmos=args.w_utmos > 0
+        )
+        print(
+            f"[perceptual] wss={args.w_wss > 0} utmos={args.w_utmos > 0}",
+            flush=True,
+        )
+
+    pred_cfg = TrainConfig(
+        manifest=Path(args.manifest), out_dir=out_dir, stage=3, dur_loss="mse"
+    )
 
     cfg = vars(args).copy()
     cfg["manifest"] = str(cfg["manifest"])
@@ -168,14 +206,27 @@ def main(argv: list[str] | None = None) -> int:
         n_samples = t_use * HOP_80HZ
         wav_gt = wav_gt[:, :n_samples]
 
-        lf0 = b["lf0"].to(args.device)[:, :t_use]
-        voi = b["voi"].to(args.device)[:, :t_use]
-        mcep = b["mcep"].to(args.device)[:, :t_use]
-        bap = b["bap"].to(args.device)[:, :t_use]
-        energy = b["energy"].to(args.device)[:, :t_use]
-        spk = b["spk"].to(args.device)
-        dec_spk = spk_emb(spk)
-        lat = torch.zeros(len(spk), t_use, 32, device=args.device)
+        p_loss = None
+        p_parts: dict[str, float] = {}
+        if args.stage == 2:
+            lf0 = b["lf0"].to(args.device)[:, :t_use]
+            voi = b["voi"].to(args.device)[:, :t_use]
+            mcep = b["mcep"].to(args.device)[:, :t_use]
+            bap = b["bap"].to(args.device)[:, :t_use]
+            energy = b["energy"].to(args.device)[:, :t_use]
+            spk = b["spk"].to(args.device)
+            dec_spk = spk_emb(spk)
+            lat = torch.zeros(len(spk), t_use, 32, device=args.device)
+        else:
+            out = predictor_outputs(predictor, b)
+            p_loss, p_parts = _loss_from_outputs(out, b, pred_cfg)
+            lf0 = out["lf0"][:, :t_use]
+            voi = out["voi"][:, :t_use]
+            mcep = out["mcep"][:, :t_use]
+            bap = out["bap"][:, :t_use]
+            energy = out["energy"][:, :t_use]
+            lat = out["latent"][:, :t_use]
+            dec_spk = out["dec_spk"]
 
         # ---- Discriminator step ----
         with torch.no_grad():
@@ -197,35 +248,67 @@ def main(argv: list[str] | None = None) -> int:
         l_mel = _mel_l1(wav_fake, wav_gt)
         l_spec = _spectral_l1(wav_fake, wav_gt)
         g_loss = args.w_adv * l_adv + args.w_fm * l_fm + args.w_mel * l_mel + args.w_spec * l_spec
+        parts: dict[str, float] = {}
+        if p_loss is not None:
+            g_loss = g_loss + args.w_pred * p_loss
+            parts["pred"] = float(p_loss.detach())
+        if perceptual is not None:
+            perc = perceptual(wav_fake, wav_gt, FS)
+            if "wss" in perc:
+                g_loss = g_loss + args.w_wss * perc["wss"]
+                parts["wss"] = float(perc["wss"].detach())
+            if "utmos" in perc:
+                g_loss = g_loss + args.w_utmos * perc["utmos"]
+                parts["utmos"] = float(perc["utmos"].detach())
+
         opt_g.zero_grad(set_to_none=True)
         g_loss.backward()
-        torch.nn.utils.clip_grad_norm_(voc.parameters(), 1.0)
+        torch.nn.utils.clip_grad_norm_(gen_params, 1.0)
         opt_g.step()
 
         if (step + 1) % args.log_every == 0:
             v = lambda x: round(x.detach().item(), 4)  # noqa: E731
             rec = {
                 "step": step + 1,
+                "stage": args.stage,
                 "g": v(g_loss),
                 "d": v(d_loss),
                 "adv": v(l_adv),
                 "fm": v(l_fm),
                 "mel": v(l_mel),
                 "spec": v(l_spec),
+                **parts,
                 "elapsed_s": round(time.perf_counter() - t0, 1),
             }
             with log_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(rec) + "\n")
+            extra = " ".join(f"{k}={val:.4f}" for k, val in parts.items())
             print(
                 f"[step {step + 1:5d}] g={rec['g']:.4f} d={rec['d']:.4f} adv={rec['adv']:.4f} "
-                f"fm={rec['fm']:.4f} mel={rec['mel']:.4f} spec={rec['spec']:.4f}",
+                f"fm={rec['fm']:.4f} mel={rec['mel']:.4f} spec={rec['spec']:.4f} {extra}",
                 flush=True,
             )
 
         if (step + 1) % args.save_every == 0 or (step + 1) == args.steps:
-            _save(ckpt_dir / f"v03_voc_step{step + 1}.pt", voc, spk_emb, disc, opt_g, opt_d, step + 1, cfg)
-            _save(ckpt_dir / "v03_voc_latest.pt", voc, spk_emb, disc, opt_g, opt_d, step + 1, cfg)
-            print(f"[save] {ckpt_dir / 'v03_voc_latest.pt'}", flush=True)
+            state = {
+                "stage": args.stage,
+                "step": step + 1,
+                "vocoder_config": voc.config() if hasattr(voc, "config") else {},
+                "vocoder_state_dict": voc.state_dict(),
+                "disc_state_dict": disc.state_dict(),
+                "opt_g_state_dict": opt_g.state_dict(),
+                "opt_d_state_dict": opt_d.state_dict(),
+                "train_config": cfg,
+            }
+            if spk_emb is not None:
+                state["spk_emb_state_dict"] = spk_emb.state_dict()
+            if predictor is not None:
+                state["predictor_config"] = predictor.config()
+                state["predictor_state_dict"] = predictor.state_dict()
+            path = ckpt_dir / f"v03_s{args.stage}_step{step + 1}.pt"
+            _save(path, state)
+            _save(ckpt_dir / f"v03_s{args.stage}_latest.pt", state)
+            print(f"[save] {ckpt_dir / f'v03_s{args.stage}_latest.pt'}", flush=True)
 
     print(f"[done] steps={args.steps} elapsed={time.perf_counter() - t0:.1f}s out={out_dir}", flush=True)
     return 0

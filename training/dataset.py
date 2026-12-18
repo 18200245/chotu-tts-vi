@@ -115,6 +115,7 @@ def build_batch(
     p2f = torch.zeros((bsz, crop_frames), dtype=torch.long)
     pos = torch.zeros((bsz, crop_frames, N_POS_FEAT), dtype=torch.float32)
     f_mask = torch.zeros((bsz, crop_frames), dtype=torch.float32)
+    starts = torch.zeros((bsz,), dtype=torch.long)
     mcep = torch.zeros((bsz, crop_frames, samples[0].mcep.shape[-1]), dtype=torch.float32)
     bap = torch.ones((bsz, crop_frames, samples[0].bap.shape[-1]), dtype=torch.float32)
     lf0 = torch.zeros((bsz, crop_frames), dtype=torch.float32)
@@ -130,6 +131,7 @@ def build_batch(
 
         t_len = s.frames
         start = int(rng.integers(0, max(1, t_len - crop_frames + 1))) if t_len > crop_frames else 0
+        starts[bi] = start
         avail = min(crop_frames, max(0, t_len - start))
         if avail <= 0:
             continue
@@ -156,6 +158,7 @@ def build_batch(
         "lf0": lf0,
         "voi": voi,
         "energy": energy,
+        "starts": starts,
     }
 
 
@@ -168,7 +171,8 @@ def build_vocoder_batch(
     batch = build_batch(rows, crop_frames, rng)
     wavs = []
     max_len = crop_frames * HOP_80HZ
-    for row in rows:
+    starts = batch["starts"]
+    for bi, row in enumerate(rows):
         audio_path = row.get("audio_path")
         if not audio_path:
             raise ValueError(f"Manifest row {row.get('id')!r} has no 'audio_path' (needed for vocoder training).")
@@ -177,12 +181,10 @@ def build_vocoder_batch(
             wav = wav.mean(axis=-1)
         if sr != 24000:
             raise ValueError(f"{audio_path}: expected 24000 Hz, got {sr}")
-        # Random crop aligned to the same region used in build_batch is not
-        # guaranteed; for now take a random crop of the same length.
-        if len(wav) > max_len:
-            s = int(rng.integers(0, len(wav) - max_len + 1))
-            wav = wav[s : s + max_len]
-        else:
+        # Same region as the feature crop, so waveform and features align.
+        s = int(starts[bi]) * HOP_80HZ
+        wav = wav[s : s + max_len]
+        if len(wav) < max_len:
             wav = np.pad(wav, (0, max_len - len(wav)))
         wavs.append(wav.astype(np.float32))
     batch["wav"] = torch.from_numpy(np.stack(wavs))

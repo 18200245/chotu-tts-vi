@@ -54,6 +54,8 @@ def _make_manifest(tmp_path, n: int = 2):
 
 
 def test_vocoder_batch_includes_wav(tmp_path):
+    import soundfile as sf
+
     from training.dataset import build_vocoder_batch
 
     manifest = _make_manifest(tmp_path, 1)
@@ -61,6 +63,10 @@ def test_vocoder_batch_includes_wav(tmp_path):
     batch = build_vocoder_batch(rows, crop_frames=16, rng=np.random.default_rng(0))
     assert batch["wav"].shape == (1, 16 * 300)
     assert torch.isfinite(batch["wav"]).all()
+    # Waveform crop is aligned with the feature crop.
+    src, _ = sf.read(rows[0]["audio_path"], dtype="float32")
+    start = int(batch["starts"][0]) * 300
+    np.testing.assert_allclose(batch["wav"][0].numpy(), src[start : start + 16 * 300], atol=1e-6)
 
 
 def test_discriminators_forward_shapes():
@@ -119,12 +125,78 @@ def test_vocoder_train_smoke(tmp_path, monkeypatch):
             "--log-every", "1",
         ]
     )
-    ckpt = out / "checkpoints" / "v03_voc_latest.pt"
+    ckpt = out / "checkpoints" / "v03_s2_latest.pt"
     assert ckpt.exists()
     saved = torch.load(ckpt, map_location="cpu", weights_only=False)
+    assert saved["stage"] == 2
     assert saved["step"] == 2
     assert "vocoder_state_dict" in saved
     assert "disc_state_dict" in saved
     log = (out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()
     rec = json.loads(log[-1])
     assert np.isfinite(rec["g"]) and np.isfinite(rec["d"])
+
+
+class _StubPerceptual:
+    def __init__(self, device="cpu", wss=False, utmos=False):
+        assert wss and utmos
+
+    def __call__(self, fake, real, sr):
+        return {"wss": (1.0 - fake.mean() * 0), "utmos": -fake.mean() * 0 - 3.0}
+
+
+def _tiny_disc():
+    return CombinedDiscriminators(
+        periods=(2,),
+        mpd_channels=(8,),
+        resolutions=((256, 64, 128),),
+        mrd_channels=(8,),
+    )
+
+
+def test_vocoder_stage2_perceptual_losses(tmp_path, monkeypatch):
+    manifest = _make_manifest(tmp_path, 2)
+    out = tmp_path / "run"
+    monkeypatch.setattr(tv_mod, "CombinedDiscriminators", _tiny_disc)
+    monkeypatch.setattr(tv_mod, "PerceptualLosses", _StubPerceptual)
+    tv_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(out),
+            "--stage", "2",
+            "--steps", "1",
+            "--batch-size", "1",
+            "--crop-frames", "8",
+            "--save-every", "1",
+            "--log-every", "1",
+            "--w-wss", "1.0",
+            "--w-utmos", "1.0",
+        ]
+    )
+    rec = json.loads((out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert "wss" in rec and "utmos" in rec
+    saved = torch.load(out / "checkpoints" / "v03_s2_latest.pt", map_location="cpu", weights_only=False)
+    assert "spk_emb_state_dict" in saved
+
+
+def test_vocoder_stage4_e2e_smoke(tmp_path, monkeypatch):
+    manifest = _make_manifest(tmp_path, 1)
+    out = tmp_path / "run"
+    monkeypatch.setattr(tv_mod, "CombinedDiscriminators", _tiny_disc)
+    tv_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(out),
+            "--stage", "4",
+            "--steps", "1",
+            "--batch-size", "1",
+            "--crop-frames", "8",
+            "--save-every", "1",
+            "--log-every", "1",
+        ]
+    )
+    saved = torch.load(out / "checkpoints" / "v03_s4_latest.pt", map_location="cpu", weights_only=False)
+    assert saved["stage"] == 4
+    assert "predictor_state_dict" in saved
+    rec = json.loads((out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert np.isfinite(rec["g"]) and np.isfinite(rec["pred"])
