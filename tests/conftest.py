@@ -22,7 +22,7 @@ def hf_assets():
     """Download (cached) vocab + voice from HF once for the test session."""
     if not HAS_NETWORK:
         pytest.skip("network unavailable")
-    from chotu_tts.hub import get_vocab_path, get_voice_path
+    from cli.hub import get_vocab_path, get_voice_path
 
     return {"vocab": get_vocab_path(), "voice": get_voice_path("af_bella")}
 

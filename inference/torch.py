@@ -12,10 +12,10 @@ except Exception as exc:  # pragma: no cover - only when torch is not installed
     ) from exc
 
 from .base import Backend
-from ..hub import get_vocab_path, get_voice_path
-from ..models import ChotuV03Predictor, ChotuV03Vocoder
-from ..textnorm import text_to_phoneme_ids
-from ..voices import load_voice
+from cli.hub import get_vocab_path, get_voice_path
+from cli.models import ChotuV03Predictor, ChotuV03Vocoder
+from cli.textnorm import text_to_phoneme_ids
+from cli.voices import load_voice
 
 
 class TorchBackend(Backend):

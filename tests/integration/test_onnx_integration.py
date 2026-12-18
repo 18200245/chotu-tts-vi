@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from chotu_tts.cli import main
+from cli._cli import main
 
 
 @pytest.mark.integration

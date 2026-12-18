@@ -3,9 +3,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from chotu_tts.config import ONNX_FILES
-from chotu_tts.hub import resolve_onnx_name, resolve_voice_file
-from chotu_tts.voices import blend_voices, load_voice
+from cli.config import ONNX_FILES
+from cli.hub import resolve_onnx_name, resolve_voice_file
+from cli.voices import blend_voices, load_voice
 
 
 def test_resolve_onnx_name():

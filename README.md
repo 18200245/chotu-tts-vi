@@ -80,9 +80,11 @@ See [`data/README.md`](data/README.md).
 ## Project layout
 
 ```text
-chotu_tts/          # pip package: inference CLI only
-  inference/        # backend interface + ONNX / PyTorch runtimes + streaming
+cli/                # pip package: CLI only (`cli:main`)
+  _cli.py           # CLI commands (synth/stream/voices/models) + run stats
   models.py         # re-exports model definitions from top-level models/
+  config.py hub.py audio.py textnorm.py voices.py
+inference/          # backend interface + ONNX / PyTorch runtimes + streaming
 models/             # all model definitions (shared with training)
   v03/              # predictor + vocoder
 training/           # training code (repo only, not shipped in the wheel)

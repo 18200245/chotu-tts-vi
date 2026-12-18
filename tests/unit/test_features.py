@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import wave
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+DATA = ROOT / "data"
+
+
+def _write_wav(path: Path, samples: np.ndarray, sr: int = 24000) -> None:
+    pcm = (np.clip(samples, -1, 1) * 32767).astype(np.int16)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
+
+
+def _tone(seconds: float = 1.0, f: float = 140.0, sr: int = 24000) -> np.ndarray:
+    t = np.arange(int(seconds * sr)) / sr
+    return (0.3 * np.sin(2 * np.pi * f * t)).astype(np.float32)
+
+
+def test_extract_80hz_features_shapes():
+    sys.path.insert(0, str(DATA))
+    try:
+        from features import compute_log_energy_80hz, extract_80hz_features, n_frames_80hz
+
+        wav = _tone(0.5)
+        t80 = n_frames_80hz(len(wav))
+        feats = extract_80hz_features(wav, t80)
+        assert feats["mcep"].shape == (t80, 48)
+        assert feats["bap"].shape == (t80, 5)
+        assert feats["log_f0"].shape == (t80,)
+        assert feats["voicing"].shape == (t80,)
+        for v in feats.values():
+            assert np.isfinite(v).all()
+        le = compute_log_energy_80hz(wav, t80)
+        assert le.shape == (t80,)
+        assert np.isfinite(le).all()
+    finally:
+        sys.path.pop(0)
+
+
+def test_extract_features_cli(tmp_path):
+    wav_path = tmp_path / "a.wav"
+    _write_wav(wav_path, _tone(1.0))
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text(
+        json.dumps(
+            {
+                "id": "000001",
+                "text": "Hello world.",
+                "voice": "af_bella",
+                "audio_path": str(wav_path),
+                "durations": [{"dur": 0.2}, {"dur": 0.3}, {"dur": 0.5}],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "feats"
+    r = subprocess.run(
+        [sys.executable, str(DATA / "extract_features.py"), "--manifest", str(manifest), "--out-dir", str(out)],
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stderr
+
+    npz = out / "feats" / "000001.npz"
+    assert npz.exists()
+    with np.load(npz) as z:
+        for key in ("ids", "spk_id", "durs", "mcep", "bap", "log_f0", "voicing", "energy"):
+            assert key in z
+        t = z["mcep"].shape[0]
+        assert z["durs"].sum() == t
+        assert z["energy"].shape == (t,)
+        assert np.isfinite(z["mcep"]).all()
+
+    rows = [json.loads(line) for line in (out / "manifest_with_feats.jsonl").read_text().splitlines() if line]
+    assert len(rows) == 1
+    assert rows[0]["feat_path"].endswith("000001.npz")
+    assert (out / "features_meta.json").exists()

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from chotu_tts.cli import _build_parser, main
+from cli._cli import _build_parser, main
 
 
 def test_parser_requires_command():
@@ -62,10 +62,10 @@ def test_invalid_log_mode_rejected():
 def test_package_metadata():
     import importlib.metadata
 
-    import chotu_tts
+    import cli
 
-    assert chotu_tts.__version__ == "0.3.0"
+    assert cli.__version__ == "0.3.0"
     eps = importlib.metadata.entry_points()
     console = [e for e in eps.select(group="console_scripts") if e.name == "chotu-tts"]
     assert console, "console script 'chotu-tts' not installed"
-    assert console[0].value == "chotu_tts.cli:main"
+    assert console[0].value == "cli:main"

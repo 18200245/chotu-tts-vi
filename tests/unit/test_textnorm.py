@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from chotu_tts.textnorm import is_british_voice, text_to_phoneme_ids
+from cli.textnorm import is_british_voice, text_to_phoneme_ids
 
 
 @pytest.mark.parametrize(
