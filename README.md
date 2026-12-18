@@ -2,7 +2,7 @@
 
 Small, fast, streaming text-to-speech — built for edge/CPU use.
 
-> **Status:** v0.3 repo scaffold in progress. Inference CLI + data pipeline are being built step by step.
+> **Status:** v0.3 — ONNX inference CLI working; PyTorch backend in progress; data pipeline scripts included.
 
 - **Hugging Face (models/weights):** https://huggingface.co/KingNish/Chotu-TTS-v0.3
 - **GitHub (code):** https://github.com/KingNish/chotu-tts
@@ -37,17 +37,23 @@ chotu-tts stream "Hello world" --backend onnx
 chotu-tts synth "Hello world" --backend onnx --onnx-model int8_all --voice af_heart --out heart.wav
 ```
 
-## CLI (planned)
+## CLI
 
 ```text
 chotu-tts synth  "text" [--voice af_bella] [--model-version v0.3] [--backend auto|onnx|pt]
                         [--onnx-model fp32|int8_mm|int8_all] [--out out.wav] [--device cpu]
+                        [--log quiet|default|verbose]
 chotu-tts stream "text" [same options]
+chotu-tts voices
+chotu-tts models
 ```
 
 - Default voice: `af_bella`
 - Default model version: `v0.3` (hardcoded for now)
 - If `--out` is omitted, audio is played directly (best available system audio backend).
+- `--log` prints run stats at the end (`default`) or per-chunk stats (`verbose`):
+  TTFA, total generation time, audio duration, RTF and real-time speed. Example:
+  `[stats:stream] ttfa=24.14 ms | total=0.11 s | audio=2.55 s | rtf=0.0420 (23.8x RT)`
 
 ## Voices (v0.3)
 
@@ -57,7 +63,7 @@ chotu-tts stream "text" [same options]
 
 The v0.3 dataset was prepared using text + Kokoro-TTS-generated audio. Duration/alignment information was extracted from Kokoro outputs.
 
-Planned scripts in `scripts/data/`:
+Scripts in `scripts/data/`:
 
 - `generate_kokoro_dataset.py` — generate audio + metadata from text using Kokoro TTS
 - `align_kokoro_durations.py` — build/align durations from Kokoro outputs
@@ -80,8 +86,19 @@ assets/             # small repo assets
 ```bash
 git clone https://github.com/KingNish/chotu-tts
 cd chotu-tts
-pip install -e .[dev]
+uv venv .venv
+uv pip install -e ".[dev,onnx]" --python .venv/Scripts/python.exe   # Windows
+# Linux/macOS: uv pip install -e ".[dev,onnx]" --python .venv/bin/python
 ```
+
+Run the tests:
+
+```bash
+.venv/Scripts/python.exe -m pytest -q      # Windows
+.venv/bin/python -m pytest -q              # Linux/macOS
+```
+
+Tests marked `integration` hit the Hugging Face Hub and run the ONNX model.
 
 ## Credits
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from huggingface_hub import hf_hub_download
-from .config import DEFAULT_ONNX_FILE, DEFAULT_PT_FILE, HF_REPO_ID, ONNX_FILES, VERSION
+from .config import DEFAULT_PT_FILE, HF_REPO_ID, ONNX_FILES, VERSION
 
 
 def fetch_file(filename: str, repo_id: str = HF_REPO_ID, revision: str | None = None) -> Path:

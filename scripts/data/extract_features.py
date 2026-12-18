@@ -19,8 +19,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-dir", required=True, help="Output features directory")
     args = ap.parse_args(argv)
 
-    out = Path(args.out_dir)
-    out.mkdir(parents=True, exist_ok=True)
     raise NotImplementedError(
         "Feature extraction is intentionally left as a contract stub for now. "
         "Use generate/align/build steps for dataset prep; wire features to the v0.3 training stack next."

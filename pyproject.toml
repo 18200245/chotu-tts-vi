@@ -23,10 +23,18 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-onnx = ["onnxruntime>=1.18", "misaki[en]>=0.7.0"]
-torch = ["torch>=2.2", "misaki[en]>=0.7.0"]
+onnx = ["onnxruntime>=1.18", "misaki[en]>=0.7.0", "sounddevice>=0.4.6"]
+torch = ["torch>=2.2", "misaki[en]>=0.7.0", "sounddevice>=0.4.6"]
 play = ["sounddevice>=0.4.6"]
-all = ["onnxruntime>=1.18", "torch>=2.2", "sounddevice>=0.4.6", "misaki[en]>=0.7.0"]
+data = ["soundfile>=0.12", "kokoro>=0.9"]
+all = [
+  "onnxruntime>=1.18",
+  "torch>=2.2",
+  "sounddevice>=0.4.6",
+  "misaki[en]>=0.7.0",
+  "soundfile>=0.12",
+  "kokoro>=0.9",
+]
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
 [project.scripts]

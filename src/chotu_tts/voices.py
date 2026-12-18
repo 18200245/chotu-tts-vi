@@ -5,8 +5,13 @@ import numpy as np
 
 
 def load_voice(path: str | Path, dim: int = 224) -> np.ndarray:
-    voice = np.fromfile(Path(path), dtype=np.float32).reshape(1, dim)
-    return voice
+    path = Path(path)
+    arr = np.fromfile(path, dtype=np.float32)
+    if arr.size != dim:
+        raise ValueError(
+            f"Voice file {path} has {arr.size} float32 values, expected {dim}."
+        )
+    return arr.reshape(1, dim)
 
 
 def blend_voices(paths: list[str | Path], weights: list[float] | None = None, dim: int = 224) -> np.ndarray:
