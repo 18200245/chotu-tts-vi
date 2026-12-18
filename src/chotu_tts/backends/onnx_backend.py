@@ -32,13 +32,16 @@ class OnnxBackend(Backend):
         vocab_path: str | Path,
         sample_rate: int = SAMPLE_RATE,
         providers: list[str] | None = None,
-        chunk_size: int = 8,
-        lookahead: int = 8,
+        chunk_size: int = 2,
+        lookahead: int = 2,
+        chunk_growth: int = 8,
     ):
         if chunk_size <= 0:
             raise ValueError("chunk_size must be > 0")
         if lookahead < 0:
             raise ValueError("lookahead must be >= 0")
+        if chunk_growth < 0:
+            raise ValueError("chunk_growth must be >= 0")
 
         ort = _require_ort()
         self.model_path = str(model_path)
@@ -46,6 +49,7 @@ class OnnxBackend(Backend):
         self.sample_rate = sample_rate
         self.chunk_size = chunk_size
         self.lookahead = lookahead
+        self.chunk_growth = chunk_growth
         self.sess = ort.InferenceSession(self.model_path, providers=providers or ["CPUExecutionProvider"])
         self._input_meta = list(self.sess.get_inputs())
         self._output_names = [o.name for o in self.sess.get_outputs()]
@@ -70,8 +74,12 @@ class OnnxBackend(Backend):
     def _synth_ids(self, ids: list[int], voice_vec: np.ndarray) -> Iterator[np.ndarray]:
         states = self._init_states()
         pos = 0
+        # Adaptive chunking: small first chunks for low TTFA, then grow by
+        # chunk_growth each step for throughput. Starts per call, so repeated
+        # synthesize() calls always begin fresh at self.chunk_size.
+        chunk = self.chunk_size
         while pos < len(ids):
-            commit = min(self.chunk_size, len(ids) - pos)
+            commit = min(chunk, len(ids) - pos)
             if commit <= 0:  # defensive: never loop forever
                 raise RuntimeError("Streaming chunker made no progress (commit == 0).")
             # Commit tokens + lookahead halo. The ONNX input axis C is dynamic,
@@ -92,6 +100,7 @@ class OnnxBackend(Backend):
             new_states = dict(zip(self._output_names[1:], out[1:]))
             states = {k: new_states.get(f"new_{k}", v) for k, v in states.items()}
             pos += commit
+            chunk += self.chunk_growth
             if audio.size:
                 yield audio
 
