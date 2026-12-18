@@ -27,11 +27,13 @@ def main(argv: list[str] | None = None) -> int:
             if not line:
                 continue
             row = json.loads(line)
-            # Minimal train-ready fields.
+            # Minimal train-ready fields. Dry-run rows have no audio.
+            wav = row.get("wav")
             manifest = {
                 "id": row["id"],
                 "text": row["text"],
-                "audio_path": row["wav"],
+                "audio_path": wav,
+                "dry_run": bool(row.get("dry_run", not wav)),
                 "duration_s": row.get("duration_s"),
                 "sample_rate": row.get("sample_rate", 24000),
                 "voice": row.get("voice"),

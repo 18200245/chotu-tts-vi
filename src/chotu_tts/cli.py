@@ -2,14 +2,74 @@ from __future__ import annotations
 
 import argparse
 import sys
-from pathlib import Path
+import time
+from typing import Iterable, Iterator
 
 import numpy as np
 
 from . import __version__
 from .audio import play_audio, save_wav
-from .config import DEFAULT_VOICE, ONNX_FILES, SAMPLE_RATE, VERSION, VOICES
+from .config import DEFAULT_PT_FILE, DEFAULT_VOICE, ONNX_FILES, SAMPLE_RATE, VERSION, VOICES
 from .hub import get_onnx_model_path, get_pt_model_path, get_vocab_path, get_voice_path
+
+LOG_MODES = ("quiet", "default", "verbose")
+
+
+class RunStats:
+    """Measures TTFA, total generation time, RTF and audio duration for a run."""
+
+    def __init__(self, mode: str = "default", sample_rate: int = SAMPLE_RATE, label: str = ""):
+        if mode not in LOG_MODES:
+            raise ValueError(f"Unknown log mode: {mode}. Options: {LOG_MODES}")
+        self.mode = mode
+        self.sample_rate = int(sample_rate)
+        self.label = label
+        self.t_start = 0.0
+        self.ttfa_s: float | None = None
+        self.total_s: float = 0.0
+        self.audio_s: float = 0.0
+        self.n_samples: int = 0
+        self.n_chunks: int = 0
+
+    def wrap(self, chunks: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
+        self.t_start = time.perf_counter()
+        for chunk in chunks:
+            now = time.perf_counter()
+            c = np.asarray(chunk, dtype=np.float32).reshape(-1)
+            if c.size == 0:
+                continue
+            if self.ttfa_s is None:
+                self.ttfa_s = now - self.t_start
+            self.n_chunks += 1
+            self.n_samples += c.size
+            if self.mode == "verbose":
+                audio_s = self.n_samples / self.sample_rate
+                elapsed = now - self.t_start
+                print(
+                    f"[chunk {self.n_chunks:03d}] {c.size:6d} samples | "
+                    f"elapsed={elapsed * 1000:8.1f} ms | audio={audio_s:6.2f} s",
+                    file=sys.stderr,
+                )
+            yield c
+        self.total_s = time.perf_counter() - self.t_start
+        self.audio_s = self.n_samples / self.sample_rate
+
+    @property
+    def rtf(self) -> float:
+        return self.total_s / self.audio_s if self.audio_s > 0 else 0.0
+
+    def report(self) -> None:
+        if self.mode == "quiet":
+            return
+        rtfa = self.ttfa_s if self.ttfa_s is not None else self.total_s
+        rtf = self.rtf
+        speed = f" ({1.0 / rtf:.1f}x RT)" if rtf > 0 else ""
+        tag = f"[stats:{self.label}] " if self.label else "[stats] "
+        print(
+            f"{tag}ttfa={rtfa * 1000:.2f} ms | total={self.total_s:.2f} s | "
+            f"audio={self.audio_s:.2f} s | rtf={rtf:.4f}{speed}",
+            file=sys.stderr,
+        )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -25,6 +85,12 @@ def _build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--onnx-model", choices=sorted(ONNX_FILES), default="int8_mm", help="ONNX build to use")
         sp.add_argument("--out", default=None, help="Output WAV path. If omitted, plays audio.")
         sp.add_argument("--device", default="cpu", help="Device for torch backend (cpu/cuda)")
+        sp.add_argument(
+            "--log",
+            choices=LOG_MODES,
+            default="default",
+            help="Log mode: quiet | default (stats at end) | verbose (per-chunk stats)",
+        )
 
     synth = sub.add_parser("synth", help="Synthesize text to audio")
     add_common(synth)
@@ -40,20 +106,16 @@ def _build_parser() -> argparse.ArgumentParser:
 def _pick_backend(name: str) -> str:
     if name != "auto":
         return name
-    # Prefer ONNX for portability/speed; fall back to torch.
+    # Prefer ONNX: PT backend is not implemented yet.
     try:
         import onnxruntime  # noqa: F401
 
         return "onnx"
     except Exception:
-        try:
-            import torch  # noqa: F401
-
-            return "pt"
-        except Exception:
-            raise RuntimeError(
-                "No backend available. Install `chotu-tts[onnx]` or `chotu-tts[torch]`."
-            )
+        raise RuntimeError(
+            "ONNX backend unavailable. Install with `pip install chotu-tts[onnx]` "
+            "(the PyTorch backend is not implemented yet)."
+        )
 
 
 def _load_backend(args: argparse.Namespace):
@@ -72,41 +134,58 @@ def _load_backend(args: argparse.Namespace):
     raise ValueError(f"Unknown backend: {backend}")
 
 
-def _emit(audio: np.ndarray, out: str | None) -> None:
+def _validate_voice(voice: str) -> None:
+    if voice not in VOICES:
+        raise SystemExit(
+            f"Unknown voice: {voice!r}. Available: {', '.join(VOICES)} (default: {DEFAULT_VOICE})"
+        )
+
+
+def _emit(audio: np.ndarray, out: str | None, sample_rate: int) -> None:
     if out:
-        path = save_wav(out, audio, SAMPLE_RATE)
+        path = save_wav(out, audio, sample_rate)
         print(str(path))
     else:
-        play_audio(audio, SAMPLE_RATE)
+        play_audio(audio, sample_rate)
 
 
-def _stream_chunks(chunks, out: str | None) -> None:
-    # Materialize once so fallbacks don't consume an exhausted generator.
-    chunk_list = [np.asarray(c, dtype=np.float32).reshape(-1) for c in chunks]
-    chunk_list = [c for c in chunk_list if c.size]
-    if not chunk_list:
-        raise RuntimeError("No audio chunks were generated.")
-
-    # For --out, save (simple/reliable).
+def _stream_chunks(chunks: Iterable[np.ndarray], out: str | None, sample_rate: int) -> None:
     if out:
-        audio = np.concatenate(chunk_list).astype(np.float32)
-        path = save_wav(out, audio, SAMPLE_RATE)
-        print(str(path))
+        chunk_list = [np.asarray(c, dtype=np.float32).reshape(-1) for c in chunks]
+        chunk_list = [c for c in chunk_list if c.size]
+        if not chunk_list:
+            raise RuntimeError("No audio chunks were generated.")
+        save_path = save_wav(out, np.concatenate(chunk_list).astype(np.float32), sample_rate)
+        print(str(save_path))
         return
 
-    # Incremental playback via sounddevice if available; fallback to collect+play.
+    # Incremental playback when sounddevice is available.
     try:
         import sounddevice as sd  # type: ignore
-
-        with sd.OutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
-            for chunk in chunk_list:
-                stream.write(chunk.reshape(-1, 1))
-        return
     except Exception:
-        pass
+        sd = None
 
-    audio = np.concatenate(chunk_list).astype(np.float32)
-    play_audio(audio, SAMPLE_RATE)
+    if sd is not None:
+        played = False
+        try:
+            with sd.OutputStream(samplerate=sample_rate, channels=1, dtype="float32") as stream:
+                for chunk in chunks:
+                    c = np.asarray(chunk, dtype=np.float32).reshape(-1, 1)
+                    if c.size:
+                        stream.write(c)
+                        played = True
+            if played:
+                return
+        except Exception as e:
+            if played:
+                raise RuntimeError(f"Playback failed mid-stream: {e}") from e
+
+    # Fallback: collect then play.
+    parts = [np.asarray(c, dtype=np.float32).reshape(-1) for c in chunks]
+    parts = [p for p in parts if p.size]
+    if not parts:
+        raise RuntimeError("No audio chunks were generated.")
+    play_audio(np.concatenate(parts).astype(np.float32), sample_rate)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -125,24 +204,42 @@ def main(argv: list[str] | None = None) -> int:
         for k, v in ONNX_FILES.items():
             print(f"  {k}: {v}")
         print("pt:")
-        print("  chotu_tts_v0_3.pt")
+        print(f"  {DEFAULT_PT_FILE}")
         return 0
 
     if args.model_version != "v0.3":
         print(f"[warn] Only v0.3 is supported for now; using v0.3 (requested: {args.model_version})", file=sys.stderr)
 
+    _validate_voice(args.voice)
     backend_name, backend = _load_backend(args)
     voice_path = get_voice_path(args.voice)
-    print(f"[chotu-tts] version={VERSION} backend={backend_name} voice={args.voice}", file=sys.stderr)
+    if args.log != "quiet":
+        print(f"[chotu-tts] version={VERSION} backend={backend_name} voice={args.voice}", file=sys.stderr)
+
+    # Warm up G2P/spacy once so stats measure TTS generation, not one-time setup.
+    from .textnorm import text_to_phoneme_ids
+
+    text_to_phoneme_ids(args.text, get_vocab_path(), args.voice)
+
+    stats = RunStats(mode=args.log, sample_rate=getattr(backend, "sample_rate", SAMPLE_RATE), label=args.command)
 
     if args.command == "synth":
-        audio = backend.synthesize(args.text, args.voice, voice_path=str(voice_path))
-        _emit(audio, args.out)
+        # Run inside the measured generator so TTFA/total cover the actual synthesis.
+        def _synth() -> Iterator[np.ndarray]:
+            yield backend.synthesize(args.text, args.voice, voice_path=str(voice_path))
+
+        out_chunks = list(stats.wrap(_synth()))
+        stats.report()
+        _emit(np.concatenate(out_chunks), args.out, stats.sample_rate)
         return 0
 
     if args.command == "stream":
         chunks = backend.stream(args.text, args.voice, voice_path=str(voice_path))
-        _stream_chunks(chunks, args.out)
+        measured = stats.wrap(chunks)
+        try:
+            _stream_chunks(measured, args.out, stats.sample_rate)
+        finally:
+            stats.report()
         return 0
 
     parser.error(f"Unknown command: {args.command}")

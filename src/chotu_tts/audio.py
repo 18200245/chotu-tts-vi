@@ -28,7 +28,8 @@ def save_wav(path: str | Path, audio: np.ndarray, sample_rate: int) -> Path:
 def _play_with_system_command(path: Path) -> bool:
     if shutil.which("ffplay"):
         r = subprocess.run(["ffplay", "-nodisp", "-autoexit", "-loglevel", "error", str(path)])
-        return r.returncode == 0
+        if r.returncode == 0:
+            return True
     if sys.platform.startswith("win"):
         # winsound is stdlib on Windows.
         try:
@@ -38,23 +39,27 @@ def _play_with_system_command(path: Path) -> bool:
             return True
         except Exception:
             pass
-        # PowerShell fallback.
+        # PowerShell fallback (single quotes escaped for PowerShell).
         ps = shutil.which("powershell") or shutil.which("pwsh")
         if ps:
+            safe = str(path).replace("'", "''")
             cmd = [
                 ps,
                 "-NoProfile",
                 "-Command",
-                f"(New-Object Media.SoundPlayer '{path}').PlaySync()",
+                f"(New-Object Media.SoundPlayer '{safe}').PlaySync()",
             ]
-            r = subprocess.run(cmd)
-            return r.returncode == 0
+            if subprocess.run(cmd).returncode == 0:
+                return True
     if shutil.which("aplay"):
-        return subprocess.run(["aplay", str(path)]).returncode == 0
+        if subprocess.run(["aplay", str(path)]).returncode == 0:
+            return True
     if shutil.which("paplay"):
-        return subprocess.run(["paplay", str(path)]).returncode == 0
+        if subprocess.run(["paplay", str(path)]).returncode == 0:
+            return True
     if sys.platform == "darwin" and shutil.which("afplay"):
-        return subprocess.run(["afplay", str(path)]).returncode == 0
+        if subprocess.run(["afplay", str(path)]).returncode == 0:
+            return True
     return False
 
 

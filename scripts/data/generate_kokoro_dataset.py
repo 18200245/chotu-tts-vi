@@ -26,46 +26,34 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import soundfile as sf
+
+
+HEADER_NAMES = {"text", "sentence", "prompt"}
 
 
 def read_text_csv(path: Path) -> list[str]:
     rows: list[str] = []
     with path.open("r", encoding="utf-8-sig", newline="") as f:
-        # Try dict-style first.
-        sample = f.read(4096)
-        f.seek(0)
-        has_header = any(h in sample.lower() for h in ["text", "sentence", "prompt"])
-        if has_header:
-            reader = csv.DictReader(f)
-            field = None
-            for cand in ["text", "sentence", "prompt"]:
-                if reader.fieldnames and cand in [h.strip().lower() for h in reader.fieldnames]:
-                    # map actual name
-                    for h in reader.fieldnames:
-                        if h.strip().lower() == cand:
-                            field = h
-                            break
-                if field:
-                    break
-            if field is None:
-                # fallback: first column
-                field = reader.fieldnames[0] if reader.fieldnames else None
-            if field is None:
-                return []
-            for row in reader:
-                t = (row.get(field) or "").strip()
-                if t:
-                    rows.append(t)
+        reader = csv.reader(f)
+        first = next(reader, None)
+        if first is None:
+            return []
+        fields = [c.strip().lower() for c in first]
+        header_idx = next((i for i, name in enumerate(fields) if name in HEADER_NAMES), None)
+        if header_idx is not None:
+            # First record is a header; use that column for every row.
+            col = header_idx
         else:
-            f.seek(0)
-            reader = csv.reader(f)
-            for row in reader:
-                if not row:
-                    continue
-                t = (row[0] or "").strip()
-                if not t or t.lower() in {"text", "sentence", "prompt"}:
-                    continue
+            # No header: first record is a real sample, use its first column.
+            col = 0
+            t = (first[0] or "").strip() if first else ""
+            if t:
+                rows.append(t)
+        for row in reader:
+            if not row:
+                continue
+            t = (row[col] if col < len(row) else "").strip()
+            if t:
                 rows.append(t)
     return rows
 
@@ -94,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
 
     in_path = Path(args.input)
     out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
     wav_dir = out_dir / "wavs"
     wav_dir.mkdir(parents=True, exist_ok=True)
 
@@ -103,7 +92,9 @@ def main(argv: list[str] | None = None) -> int:
     if not texts:
         raise SystemExit(f"No texts found in {in_path}")
 
-    shutil.copy2(in_path, out_dir / "text.csv")
+    dst = out_dir / "text.csv"
+    if in_path.resolve() != dst.resolve():
+        shutil.copy2(in_path, dst)
 
     pipe = None
     if not args.dry_run:
@@ -121,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
                     "voice": args.voice,
                     "lang_code": args.lang_code,
                     "speed": args.speed,
-                    "wav": f"wavs/{sample_id}.wav",
+                    "wav": None,
                     "sample_rate": args.sample_rate,
                     "duration_s": None,
                     "phonemes": None,
@@ -151,10 +142,15 @@ def main(argv: list[str] | None = None) -> int:
                     # Best-effort: capture token duration info if present.
                     for t in toks:
                         if hasattr(t, "dur") or hasattr(t, "duration"):
+                            dur = getattr(t, "dur", getattr(t, "duration", None))
+                            try:
+                                dur = float(dur) if dur is not None else None
+                            except (TypeError, ValueError):
+                                dur = str(dur)
                             durs_all.append({
                                 "text": getattr(t, "text", None),
                                 "phonemes": getattr(t, "phonemes", None),
-                                "dur": getattr(t, "dur", getattr(t, "duration", None)),
+                                "dur": dur,
                             })
 
             if not audio_parts:
@@ -162,6 +158,8 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             audio = np.concatenate(audio_parts).astype(np.float32)
             wav_path = wav_dir / f"{sample_id}.wav"
+            import soundfile as sf  # lazy: not needed for --dry-run
+
             sf.write(str(wav_path), audio, args.sample_rate)
 
             row = {

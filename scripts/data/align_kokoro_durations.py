@@ -38,7 +38,8 @@ def main(argv: list[str] | None = None) -> int:
             rec = {
                 "id": row["id"],
                 "text": row["text"],
-                "audio_path": row["wav"],
+                "audio_path": row.get("wav"),
+                "dry_run": bool(row.get("dry_run", not row.get("wav"))),
                 "phonemes": row.get("phonemes"),
                 "durations": durs,
                 "duration_s": row.get("duration_s"),

@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from chotu_tts.cli import RunStats
+
+
+def test_stats_measures_audio_and_rtf():
+    stats = RunStats(mode="quiet", sample_rate=24000)
+    chunks = [np.zeros(2400, dtype=np.float32), np.zeros(7200, dtype=np.float32)]
+    out = list(stats.wrap(iter(chunks)))
+    assert len(out) == 2
+    assert stats.n_samples == 9600
+    assert stats.audio_s == pytest.approx(0.4)
+    assert stats.ttfa_s is not None
+    assert stats.total_s >= 0
+    assert stats.rtf >= 0
+
+
+def test_stats_skips_empty_chunks():
+    stats = RunStats(mode="quiet", sample_rate=24000)
+    out = list(stats.wrap(iter([np.zeros(0, dtype=np.float32), np.ones(240, dtype=np.float32)])))
+    assert len(out) == 1
+    assert stats.n_chunks == 1
+
+
+def test_stats_rejects_unknown_mode():
+    with pytest.raises(ValueError):
+        RunStats(mode="nope")
+
+
+def test_stats_report_quiet_is_silent(capsys):
+    stats = RunStats(mode="quiet")
+    list(stats.wrap(iter([np.ones(10, dtype=np.float32)])))
+    stats.report()
+    assert capsys.readouterr().err == ""
+
+
+def test_stats_report_default(capsys):
+    stats = RunStats(mode="default", sample_rate=24000, label="synth")
+    list(stats.wrap(iter([np.ones(2400, dtype=np.float32)])))
+    stats.report()
+    err = capsys.readouterr().err
+    assert "[stats:synth]" in err
+    assert "ttfa=" in err
+    assert "rtf=" in err

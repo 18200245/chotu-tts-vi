@@ -10,6 +10,8 @@ from ..config import SAMPLE_RATE
 from ..textnorm import text_to_phoneme_ids
 from ..voices import load_voice
 
+_FIXED_INPUTS = {"phoneme_chunk", "voice_vec", "commit_len"}
+
 
 def _require_ort():
     try:
@@ -33,6 +35,11 @@ class OnnxBackend(Backend):
         chunk_size: int = 8,
         lookahead: int = 8,
     ):
+        if chunk_size <= 0:
+            raise ValueError("chunk_size must be > 0")
+        if lookahead < 0:
+            raise ValueError("lookahead must be >= 0")
+
         ort = _require_ort()
         self.model_path = str(model_path)
         self.vocab_path = Path(vocab_path)
@@ -41,14 +48,19 @@ class OnnxBackend(Backend):
         self.lookahead = lookahead
         self.sess = ort.InferenceSession(self.model_path, providers=providers or ["CPUExecutionProvider"])
         self._input_meta = list(self.sess.get_inputs())
-        self._state_names = [
-            inp.name for inp in self._input_meta if inp.name not in {"phoneme_chunk", "voice_vec", "commit_len"}
-        ]
+        self._output_names = [o.name for o in self.sess.get_outputs()]
+        self._state_names = [inp.name for inp in self._input_meta if inp.name not in _FIXED_INPUTS]
+
+        # Derive voice vector dim from the session metadata when static.
+        self.voice_dim = 224
+        for inp in self._input_meta:
+            if inp.name == "voice_vec" and len(inp.shape) == 2 and isinstance(inp.shape[-1], int):
+                self.voice_dim = int(inp.shape[-1])
 
     def _init_states(self) -> dict[str, np.ndarray]:
         states: dict[str, np.ndarray] = {}
         for inp in self._input_meta:
-            if inp.name in {"phoneme_chunk", "voice_vec", "commit_len"}:
+            if inp.name in _FIXED_INPUTS:
                 continue
             shape = [d if isinstance(d, int) else 1 for d in inp.shape]
             dtype = np.int64 if "int64" in inp.type else np.float32
@@ -60,6 +72,10 @@ class OnnxBackend(Backend):
         pos = 0
         while pos < len(ids):
             commit = min(self.chunk_size, len(ids) - pos)
+            if commit <= 0:  # defensive: never loop forever
+                raise RuntimeError("Streaming chunker made no progress (commit == 0).")
+            # Commit tokens + lookahead halo. The ONNX input axis C is dynamic,
+            # so we pass the exact window (no padding: 0 is BOS/EOS in this vocab).
             window = ids[pos : min(len(ids), pos + commit + self.lookahead)]
             chunk_ids = np.array([window], dtype=np.int64)
             out = self.sess.run(
@@ -72,26 +88,28 @@ class OnnxBackend(Backend):
                 },
             )
             audio = np.asarray(out[0]).reshape(-1).astype(np.float32)
-            states = dict(zip(self._state_names, out[1:]))
+            # Map state outputs by name (robust to output reordering).
+            new_states = dict(zip(self._output_names[1:], out[1:]))
+            states = {k: new_states.get(f"new_{k}", v) for k, v in states.items()}
             pos += commit
             if audio.size:
                 yield audio
 
-    def synthesize(self, text: str, voice: str, **kwargs) -> np.ndarray:
+    def _prepare(self, text: str, voice: str, kwargs: dict) -> tuple[list[int], np.ndarray]:
         voice_path = kwargs.get("voice_path")
         if not voice_path:
-            raise ValueError("voice_path is required for OnnxBackend.synthesize")
+            raise ValueError("voice_path is required for ONNX inference.")
         ids = text_to_phoneme_ids(text, self.vocab_path, voice)
-        voice_vec = load_voice(voice_path, dim=224)
+        voice_vec = load_voice(voice_path, dim=self.voice_dim)
+        return ids, voice_vec
+
+    def synthesize(self, text: str, voice: str, **kwargs) -> np.ndarray:
+        ids, voice_vec = self._prepare(text, voice, kwargs)
         chunks = list(self._synth_ids(ids, voice_vec))
         if not chunks:
-            return np.zeros((0,), dtype=np.float32)
+            raise RuntimeError("The model produced no audio for this input.")
         return np.concatenate(chunks).astype(np.float32)
 
     def stream(self, text: str, voice: str, **kwargs) -> Iterable[np.ndarray]:
-        voice_path = kwargs.get("voice_path")
-        if not voice_path:
-            raise ValueError("voice_path is required for OnnxBackend.stream")
-        ids = text_to_phoneme_ids(text, self.vocab_path, voice)
-        voice_vec = load_voice(voice_path, dim=224)
+        ids, voice_vec = self._prepare(text, voice, kwargs)
         yield from self._synth_ids(ids, voice_vec)
