@@ -29,7 +29,7 @@ import torch
 import torch.nn.functional as F
 
 from models.v03 import ChotuV03Predictor, ChotuV03Vocoder
-from training.config import TrainConfig
+from training.config import TrainConfig, lr_scale
 from training.dataset import HOP_80HZ, build_vocoder_batch, load_manifest
 from training.discriminators import (
     CombinedDiscriminators,
@@ -102,6 +102,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--crop-frames", type=int, default=64)
     ap.add_argument("--lr-g", type=float, default=1e-4)
     ap.add_argument("--lr-d", type=float, default=2e-4)
+    ap.add_argument("--weight-decay", type=float, default=0.01)
+    ap.add_argument("--lr-schedule", choices=["constant", "cosine"], default="cosine")
+    ap.add_argument("--warmup-steps", type=int, default=0)
+    ap.add_argument("--min-lr-ratio", type=float, default=0.1)
+    ap.add_argument("--max-minutes", type=float, default=0.0,
+                    help="Stop (and save) after this wall-clock budget; 0 = no limit")
     ap.add_argument("--save-every", type=int, default=100)
     ap.add_argument("--log-every", type=int, default=10)
     ap.add_argument("--device", default="cpu")
@@ -143,8 +149,8 @@ def main(argv: list[str] | None = None) -> int:
         predictor = ChotuV03Predictor().to(args.device).train()
         gen_params += list(predictor.parameters())
 
-    opt_g = torch.optim.AdamW(gen_params, lr=args.lr_g, betas=(0.8, 0.99))
-    opt_d = torch.optim.AdamW(disc.parameters(), lr=args.lr_d, betas=(0.8, 0.99))
+    opt_g = torch.optim.AdamW(gen_params, lr=args.lr_g, betas=(0.8, 0.99), weight_decay=args.weight_decay)
+    opt_d = torch.optim.AdamW(disc.parameters(), lr=args.lr_d, betas=(0.8, 0.99), weight_decay=args.weight_decay)
     start_step = 0
 
     if args.init_ckpt:
@@ -170,8 +176,11 @@ def main(argv: list[str] | None = None) -> int:
         if predictor is not None and "predictor_state_dict" in ck:
             predictor.load_state_dict(ck["predictor_state_dict"])
         disc.load_state_dict(ck["disc_state_dict"])
-        opt_g.load_state_dict(ck["opt_g_state_dict"])
-        opt_d.load_state_dict(ck["opt_d_state_dict"])
+        try:
+            opt_g.load_state_dict(ck["opt_g_state_dict"])
+            opt_d.load_state_dict(ck["opt_d_state_dict"])
+        except Exception as e:  # param groups changed between stages
+            print(f"[resume] optimizer state skipped: {e}", flush=True)
         start_step = int(ck.get("step", 0))
         print(f"[resume] {args.resume} @ step {start_step}", flush=True)
 
@@ -195,6 +204,11 @@ def main(argv: list[str] | None = None) -> int:
 
     t0 = time.perf_counter()
     for step in range(start_step, args.steps):
+        scale = lr_scale(step, args.steps, args.warmup_steps, args.min_lr_ratio, args.lr_schedule)
+        for group in opt_g.param_groups:
+            group["lr"] = args.lr_g * scale
+        for group in opt_d.param_groups:
+            group["lr"] = args.lr_d * scale
         batch_rows = [rows[int(rng.integers(0, len(rows)))] for _ in range(args.batch_size)]
         b = build_vocoder_batch(batch_rows, args.crop_frames, rng)
         wav_gt = b["wav"].to(args.device)
@@ -289,7 +303,8 @@ def main(argv: list[str] | None = None) -> int:
                 flush=True,
             )
 
-        if (step + 1) % args.save_every == 0 or (step + 1) == args.steps:
+        budget_hit = bool(args.max_minutes) and (time.perf_counter() - t0 >= args.max_minutes * 60)
+        if (step + 1) % args.save_every == 0 or (step + 1) == args.steps or budget_hit:
             state = {
                 "stage": args.stage,
                 "step": step + 1,
@@ -309,6 +324,10 @@ def main(argv: list[str] | None = None) -> int:
             _save(path, state)
             _save(ckpt_dir / f"v03_s{args.stage}_latest.pt", state)
             print(f"[save] {ckpt_dir / f'v03_s{args.stage}_latest.pt'}", flush=True)
+
+        if budget_hit:
+            print(f"[budget] {args.max_minutes} min reached at step {step + 1}; saved", flush=True)
+            break
 
     print(f"[done] steps={args.steps} elapsed={time.perf_counter() - t0:.1f}s out={out_dir}", flush=True)
     return 0

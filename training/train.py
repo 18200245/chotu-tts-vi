@@ -18,7 +18,7 @@ import numpy as np
 import torch
 
 from models.v03 import ChotuV03Predictor
-from training.config import TrainConfig
+from training.config import TrainConfig, lr_scale
 from training.dataset import build_batch, load_manifest
 from training.losses import (
     delta_std_loss,
@@ -156,6 +156,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="1: duration head only; 3: predictor with latent (voice table frozen)")
     ap.add_argument("--dur-loss", choices=["mse", "l1"], default="mse")
     ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--weight-decay", type=float, default=0.01)
+    ap.add_argument("--lr-schedule", choices=["constant", "cosine"], default="cosine")
+    ap.add_argument("--warmup-steps", type=int, default=0)
+    ap.add_argument("--min-lr-ratio", type=float, default=0.1)
+    ap.add_argument("--max-minutes", type=float, default=0.0,
+                    help="Stop (and save) after this wall-clock budget; 0 = no limit")
     ap.add_argument("--save-every", type=int, default=100)
     ap.add_argument("--log-every", type=int, default=10)
     ap.add_argument("--val-every", type=int, default=100)
@@ -172,6 +178,11 @@ def main(argv: list[str] | None = None) -> int:
         batch_size=args.batch_size,
         crop_frames=args.crop_frames,
         lr=args.lr,
+        weight_decay=args.weight_decay,
+        lr_schedule=args.lr_schedule,
+        warmup_steps=args.warmup_steps,
+        min_lr_ratio=args.min_lr_ratio,
+        max_minutes=args.max_minutes,
         stage=args.stage,
         dur_loss=args.dur_loss,
         save_every=args.save_every,
@@ -206,7 +217,10 @@ def main(argv: list[str] | None = None) -> int:
         ck = torch.load(cfg.resume, map_location="cpu", weights_only=False)
         model.load_state_dict(ck["model_state_dict"])
         if ck.get("optimizer_state_dict"):
-            opt.load_state_dict(ck["optimizer_state_dict"])
+            try:
+                opt.load_state_dict(ck["optimizer_state_dict"])
+            except Exception as e:  # param groups changed between stages
+                print(f"[resume] optimizer state skipped: {e}", flush=True)
         start_step = int(ck.get("step", 0))
         print(f"[resume] {cfg.resume} @ step {start_step}", flush=True)
 
@@ -216,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
 
     t0 = time.perf_counter()
     for step in range(start_step, cfg.steps):
+        scale = lr_scale(step, cfg.steps, cfg.warmup_steps, cfg.min_lr_ratio, cfg.lr_schedule)
+        for group in opt.param_groups:
+            group["lr"] = cfg.lr * scale
         batch_rows = [
             train_rows[int(rng.integers(0, len(train_rows)))] for _ in range(cfg.batch_size)
         ]
@@ -250,6 +267,11 @@ def main(argv: list[str] | None = None) -> int:
             model.train()
             metrics = " ".join(f"{k}={v_:.4f}" for k, v_ in v.items())
             print(f"[val {step + 1:5d}] {metrics}", flush=True)
+
+        if cfg.max_minutes and time.perf_counter() - t0 >= cfg.max_minutes * 60:
+            _save_ckpt(ckpt_dir / f"v03_s{cfg.stage}_latest.pt", model, opt, step + 1, cfg)
+            print(f"[budget] {cfg.max_minutes} min reached at step {step + 1}; saved", flush=True)
+            break
 
     print(
         f"[done] steps={cfg.steps} elapsed={time.perf_counter() - t0:.1f}s "

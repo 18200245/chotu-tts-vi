@@ -199,6 +199,16 @@ def test_stage3_freezes_voice_table_only():
     assert any(n.startswith("dur_head") for n in trainable)
 
 
+def test_lr_scale_cosine():
+    from training.config import lr_scale
+
+    assert lr_scale(0, 100, warmup_steps=10) == pytest.approx(0.1)
+    assert lr_scale(10, 100, warmup_steps=10) == pytest.approx(1.0)
+    assert lr_scale(50, 100, warmup_steps=10, min_ratio=0.1) == pytest.approx(0.628, abs=0.01)
+    assert lr_scale(99, 100, warmup_steps=10, min_ratio=0.1) == pytest.approx(0.1, abs=0.01)
+    assert lr_scale(5, 100, schedule="constant") == 1.0
+
+
 def test_train_stage1_smoke(tmp_path):
     manifest, _ = _make_manifest(tmp_path, 2)
     out = tmp_path / "run"
