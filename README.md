@@ -121,11 +121,12 @@ Tests marked `integration` hit the Hugging Face Hub and run the ONNX model.
 ## Citation
 
 ```bibtex
-@misc{chotu-tts-v0-3,
-  title        = {Chotu-TTS v0.3},
+@misc{chotu-tts,
+  title        = {Chotu-TTS: Small, Fast, Streaming Text-to-Speech},
   author       = {KingNish},
   year         = {2026},
-  howpublished = {\url{https://huggingface.co/KingNish/Chotu-TTS-v0.3}},
+  howpublished = {\url{https://github.com/KingNish/chotu-tts}},
+  note         = {Model weights: \url{https://huggingface.co/KingNish/Chotu-TTS-v0.3}},
   license      = {Apache-2.0}
 }
 ```
