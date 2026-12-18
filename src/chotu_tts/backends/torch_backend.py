@@ -12,7 +12,9 @@ class TorchBackend(Backend):
         self.model_path = model_path
         self.device = device
         self.sample_rate = sample_rate
-        raise NotImplementedError("Torch backend not implemented yet (scaffold).")
+        raise NotImplementedError(
+            "PyTorch backend is not implemented yet. Use --backend onnx for now (recommended)."
+        )
 
     def synthesize(self, text: str, voice: str, **kwargs) -> np.ndarray:
         raise NotImplementedError

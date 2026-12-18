@@ -8,7 +8,7 @@ import numpy as np
 
 from . import __version__
 from .audio import play_audio, save_wav
-from .config import DEFAULT_VOICE, ONNX_FILES, SAMPLE_RATE, VERSION
+from .config import DEFAULT_VOICE, ONNX_FILES, SAMPLE_RATE, VERSION, VOICES
 from .hub import get_onnx_model_path, get_pt_model_path, get_vocab_path, get_voice_path
 
 
@@ -31,6 +31,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     stream = sub.add_parser("stream", help="Stream synthesized audio")
     add_common(stream)
+
+    sub.add_parser("voices", help="List available v0.3 voices")
+    sub.add_parser("models", help="List available v0.3 model builds")
     return p
 
 
@@ -106,6 +109,21 @@ def _stream_chunks(chunks, out: str | None) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "voices":
+        for v in VOICES:
+            mark = " (default)" if v == DEFAULT_VOICE else ""
+            print(f"{v}{mark}")
+        return 0
+
+    if args.command == "models":
+        print(f"version: {VERSION} (default)")
+        print("onnx:")
+        for k, v in ONNX_FILES.items():
+            print(f"  {k}: {v}")
+        print("pt:")
+        print("  chotu_tts_v0_3.pt")
+        return 0
 
     if args.model_version != "v0.3":
         print(f"[warn] Only v0.3 is supported for now; using v0.3 (requested: {args.model_version})", file=sys.stderr)
