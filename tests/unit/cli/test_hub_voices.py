@@ -21,6 +21,21 @@ def test_resolve_voice_file():
     assert resolve_voice_file("af_bella.bin") == "voices/af_bella.bin"
 
 
+def test_fetch_file_mocked(tmp_path, monkeypatch):
+    import cli.hub as hub
+
+    calls = {}
+
+    def fake_download(repo_id, filename, revision=None):
+        calls.update(repo_id=repo_id, filename=filename, revision=revision)
+        return str(tmp_path / filename)
+
+    monkeypatch.setattr(hub, "hf_hub_download", fake_download)
+    out = hub.fetch_file("voices/af_bella.bin", repo_id="some/repo")
+    assert out.name == "af_bella.bin"
+    assert calls == {"repo_id": "some/repo", "filename": "voices/af_bella.bin", "revision": None}
+
+
 def test_load_voice_wrong_size_raises(tmp_path):
     p = tmp_path / "bad.bin"
     np.zeros(10, dtype=np.float32).tofile(p)

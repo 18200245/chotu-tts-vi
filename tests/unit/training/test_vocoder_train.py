@@ -53,6 +53,16 @@ def _make_manifest(tmp_path, n: int = 2):
     return manifest
 
 
+def test_vocoder_batch_includes_wav(tmp_path):
+    from training.dataset import build_vocoder_batch
+
+    manifest = _make_manifest(tmp_path, 1)
+    rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines() if line]
+    batch = build_vocoder_batch(rows, crop_frames=16, rng=np.random.default_rng(0))
+    assert batch["wav"].shape == (1, 16 * 300)
+    assert torch.isfinite(batch["wav"]).all()
+
+
 def test_discriminators_forward_shapes():
     # Small configs keep this light; structure matches the full-size defaults.
     disc = CombinedDiscriminators(

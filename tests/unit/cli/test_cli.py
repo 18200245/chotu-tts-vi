@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from cli._cli import _build_parser, main
+from cli._cli import _build_parser, _pick_backend, main
 
 
 def test_parser_requires_command():
@@ -57,6 +57,31 @@ def test_log_modes_available(mode):
 def test_invalid_log_mode_rejected():
     with pytest.raises(SystemExit):
         _build_parser().parse_args(["synth", "hello", "--log", "nope"])
+
+
+def test_auto_backend_prefers_onnx():
+    pytest.importorskip("onnxruntime")
+    assert _pick_backend("auto") == "onnx"
+    assert _pick_backend("pt") == "pt"
+    assert _pick_backend("onnx") == "onnx"
+
+
+def test_config_consistency():
+    from cli.config import (
+        DEFAULT_PT_FILE,
+        DEFAULT_VOICE,
+        ONNX_FILES,
+        VERSION,
+        VOICES,
+    )
+
+    assert DEFAULT_VOICE in VOICES
+    assert len(set(VOICES)) == len(VOICES) == 8
+    assert VERSION == "v0.3"
+    assert DEFAULT_PT_FILE.endswith(".pt")
+    assert set(ONNX_FILES) == {"fp32", "int8_mm", "int8_all"}
+    assert all(v.endswith(".onnx") for v in ONNX_FILES.values())
+    assert len(set(ONNX_FILES.values())) == 3
 
 
 def test_package_metadata():

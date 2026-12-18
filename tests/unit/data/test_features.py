@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / "data"
 
 
@@ -43,6 +43,39 @@ def test_extract_80hz_features_shapes():
         le = compute_log_energy_80hz(wav, t80)
         assert le.shape == (t80,)
         assert np.isfinite(le).all()
+    finally:
+        sys.path.pop(0)
+
+
+def test_features_deterministic():
+    sys.path.insert(0, str(DATA))
+    try:
+        from features import extract_80hz_features, n_frames_80hz
+
+        wav = _tone(0.3)
+        t80 = n_frames_80hz(len(wav))
+        a = extract_80hz_features(wav, t80)
+        b = extract_80hz_features(wav, t80)
+        for key in a:
+            np.testing.assert_array_equal(a[key], b[key])
+    finally:
+        sys.path.pop(0)
+
+
+def test_durations_to_frames_scales_to_audio():
+    sys.path.insert(0, str(DATA))
+    try:
+        from extract_features import _durations_to_frames
+
+        d = _durations_to_frames(
+            {"durations": [{"dur": 0.2}, {"dur": 0.3}, {"dur": 0.5}]}, t80=80, n_ids=3
+        )
+        assert int(d.sum()) == 80
+        assert (d >= 1).all()
+
+        # No durations -> uniform split still sums exactly.
+        u = _durations_to_frames({}, t80=80, n_ids=5)
+        assert int(u.sum()) == 80
     finally:
         sys.path.pop(0)
 

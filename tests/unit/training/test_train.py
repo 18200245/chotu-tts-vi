@@ -67,6 +67,32 @@ def test_build_batch_shapes(tmp_path):
     assert batch["p_mask"].sum() > 0
 
 
+def test_loss_masking():
+    pred = torch.tensor([[1.0, 2.0, 3.0]])
+    target = torch.zeros(1, 3)
+    mask = torch.tensor([[1.0, 0.0, 0.0]])
+    # Only the first frame contributes: |1 - 0| / 1
+    assert masked_l1(pred, target, mask).item() == pytest.approx(1.0)
+    assert masked_l1(pred, target, torch.zeros(1, 3)).item() == pytest.approx(0.0)
+
+
+def test_crop_bounds(tmp_path):
+    manifest, rows = _make_manifest(tmp_path, 2)
+    batch = build_batch(rows, crop_frames=16, rng=np.random.default_rng(1))
+    assert (batch["f_mask"].sum(dim=1) == 16).all()
+    for bi, row in enumerate(rows):
+        with np.load(row["feat_path"]) as z:
+            t = z["mcep"].shape[0]
+            assert (batch["p2f"][bi] < len(z["ids"])).all()
+            # batch features must be a contiguous slice of the source features
+            src = z["mcep"]
+        found = any(
+            np.allclose(batch["mcep"][bi].numpy(), src[s : s + 16])
+            for s in range(0, t - 16 + 1)
+        )
+        assert found
+
+
 def test_losses_finite():
     pred = torch.randn(2, 10)
     target = torch.randn(2, 10)
