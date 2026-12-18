@@ -81,9 +81,15 @@ def _emit(audio: np.ndarray, out: str | None) -> None:
 
 
 def _stream_chunks(chunks, out: str | None) -> None:
-    # For --out, collect then save (simple/reliable). For playback, try incremental.
+    # Materialize once so fallbacks don't consume an exhausted generator.
+    chunk_list = [np.asarray(c, dtype=np.float32).reshape(-1) for c in chunks]
+    chunk_list = [c for c in chunk_list if c.size]
+    if not chunk_list:
+        raise RuntimeError("No audio chunks were generated.")
+
+    # For --out, save (simple/reliable).
     if out:
-        audio = np.concatenate(list(chunks)).astype(np.float32) if True else None
+        audio = np.concatenate(chunk_list).astype(np.float32)
         path = save_wav(out, audio, SAMPLE_RATE)
         print(str(path))
         return
@@ -93,16 +99,13 @@ def _stream_chunks(chunks, out: str | None) -> None:
         import sounddevice as sd  # type: ignore
 
         with sd.OutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
-            for chunk in chunks:
-                c = np.asarray(chunk, dtype=np.float32).reshape(-1, 1)
-                if c.size:
-                    stream.write(c)
+            for chunk in chunk_list:
+                stream.write(chunk.reshape(-1, 1))
         return
     except Exception:
         pass
 
-    # Fallback: collect then play.
-    audio = np.concatenate([np.asarray(c, dtype=np.float32).reshape(-1) for c in chunks]).astype(np.float32)
+    audio = np.concatenate(chunk_list).astype(np.float32)
     play_audio(audio, SAMPLE_RATE)
 
 
