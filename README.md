@@ -2,7 +2,7 @@
 
 Small, fast, streaming text-to-speech — built for edge/CPU use.
 
-> **Status:** v0.3 — ONNX inference CLI working; PyTorch backend in progress; data pipeline scripts included.
+> **Status:** v0.3 — ONNX + PyTorch inference CLI working; data pipeline scripts included.
 
 - **Hugging Face (models/weights):** https://huggingface.co/KingNish/Chotu-TTS-v0.3
 - **GitHub (code):** https://github.com/KingNish/chotu-tts
@@ -10,7 +10,7 @@ Small, fast, streaming text-to-speech — built for edge/CPU use.
 
 ## What’s in this repo (v0.3)
 
-- `chotu-tts` CLI with `synth` and `stream` subcommands (ONNX working; PyTorch backend next)
+- `chotu-tts` CLI with `synth` and `stream` subcommands (ONNX + PyTorch backends)
 - Auto-download of model/voice assets from Hugging Face (default: v0.3)
 - Cross-platform playback when `--out` is not provided
 - Data pipeline scripts (text.csv + Kokoro-TTS generation + alignment/manifest; feature extraction contract stub)
@@ -35,6 +35,10 @@ chotu-tts stream "Hello world" --backend onnx
 
 # Choose model/voice
 chotu-tts synth "Hello world" --backend onnx --onnx-model int8_all --voice af_heart --out heart.wav
+
+# PyTorch backend (loads chotu_tts_v0_3.pt from Hugging Face)
+pip install "chotu-tts[torch]"
+chotu-tts synth "Hello world" --backend pt --out hello_pt.wav
 ```
 
 ## CLI
