@@ -36,3 +36,16 @@ def test_stream_chunks_saves(tmp_path, fake_wav):
     out = tmp_path / "s.wav"
     _stream_chunks(iter([fake_wav[:1000], np.zeros(0, dtype=np.float32), fake_wav[1000:]]), str(out), 24000)
     assert out.exists()
+
+
+def test_play_audio_no_backend_raises(monkeypatch, fake_wav):
+    import sys
+
+    import chotu_tts.audio as audio_mod
+
+    # Force sounddevice import to fail and disable system players.
+    monkeypatch.setitem(sys.modules, "sounddevice", None)
+    monkeypatch.setattr(audio_mod, "_play_with_system_command", lambda path: False)
+
+    with pytest.raises(RuntimeError, match="No audio playback backend"):
+        audio_mod.play_audio(fake_wav, 24000)

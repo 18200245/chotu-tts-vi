@@ -50,6 +50,14 @@ def test_stats_report_quiet_is_silent(capsys):
     assert capsys.readouterr().err == ""
 
 
+def test_stats_verbose_prints_per_chunk(capsys):
+    stats = RunStats(mode="verbose", sample_rate=24000)
+    list(stats.wrap(iter([np.ones(240, dtype=np.float32), np.ones(480, dtype=np.float32)])))
+    err = capsys.readouterr().err
+    assert "[chunk 001]" in err
+    assert "[chunk 002]" in err
+
+
 def test_stats_report_default(capsys):
     stats = RunStats(mode="default", sample_rate=24000, label="synth")
     list(stats.wrap(iter([np.ones(2400, dtype=np.float32)])))
