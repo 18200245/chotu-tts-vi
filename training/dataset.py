@@ -25,6 +25,7 @@ import torch
 
 PAD_ID = 178
 N_POS_FEAT = 6
+HOP_80HZ = 300  # samples per 80 Hz frame at 24 kHz
 
 
 @dataclass
@@ -156,3 +157,33 @@ def build_batch(
         "voi": voi,
         "energy": energy,
     }
+
+
+def build_vocoder_batch(
+    rows: list[dict[str, Any]], crop_frames: int, rng: np.random.Generator
+) -> dict[str, torch.Tensor]:
+    """Like build_batch, but also crops the ground-truth waveform (for vocoder GAN)."""
+    import soundfile as sf
+
+    batch = build_batch(rows, crop_frames, rng)
+    wavs = []
+    max_len = crop_frames * HOP_80HZ
+    for row in rows:
+        audio_path = row.get("audio_path")
+        if not audio_path:
+            raise ValueError(f"Manifest row {row.get('id')!r} has no 'audio_path' (needed for vocoder training).")
+        wav, sr = sf.read(str(audio_path), dtype="float32")
+        if wav.ndim > 1:
+            wav = wav.mean(axis=-1)
+        if sr != 24000:
+            raise ValueError(f"{audio_path}: expected 24000 Hz, got {sr}")
+        # Random crop aligned to the same region used in build_batch is not
+        # guaranteed; for now take a random crop of the same length.
+        if len(wav) > max_len:
+            s = int(rng.integers(0, len(wav) - max_len + 1))
+            wav = wav[s : s + max_len]
+        else:
+            wav = np.pad(wav, (0, max_len - len(wav)))
+        wavs.append(wav.astype(np.float32))
+    batch["wav"] = torch.from_numpy(np.stack(wavs))
+    return batch

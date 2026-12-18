@@ -53,14 +53,29 @@ runs/v03_s1/
 Checkpoints contain the model config, state dict, optimizer state and step, so
 they can be resumed or exported for inference.
 
+## Vocoder GAN stage
+
+```bash
+.venv/Scripts/python.exe training/train_vocoder.py \
+  --manifest out/manifest.jsonl --out-dir runs/v03_voc \
+  --steps 1000 --crop-frames 64
+```
+
+- Reconstruction: multi-resolution STFT L1 + mel L1
+- Adversarial: hinge GAN with MPD (periods 2/3/5/7/11) + MRD (3 STFT resolutions)
+  and feature matching
+- The latent input is zeros in this standalone stage (joint predictor+voco fine-tune later)
+
 ## Layout
 
 ```
 training/
-  config.py    # TrainConfig dataclass + loss weights
-  dataset.py   # manifest + npz loading, cropping, phoneme->frame expansion
-  losses.py    # duration, mcep, lf0/energy delta+std, bap/voicing BCE
-  train.py     # CLI entrypoint: train loop, val, checkpoint save/resume
+  config.py          # TrainConfig dataclass + loss weights
+  dataset.py         # manifest + npz loading, cropping, phoneme->frame expansion
+  losses.py          # duration, mcep, lf0/energy delta+std, bap/voicing BCE
+  train.py           # predictor: CLI entrypoint, train loop, val, save/resume
+  discriminators.py  # MPD + MRD (HiFi-GAN style) + hinge/FM losses
+  train_vocoder.py   # vocoder GAN: CLI entrypoint, train loop, save/resume
 ```
 
 ## Tests
