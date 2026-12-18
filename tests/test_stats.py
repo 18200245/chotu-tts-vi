@@ -25,6 +25,19 @@ def test_stats_skips_empty_chunks():
     assert stats.n_chunks == 1
 
 
+def test_stats_not_polluted_by_slow_consumer():
+    """Generation time must not include time the consumer spends playing audio."""
+    import time
+
+    stats = RunStats(mode="quiet", sample_rate=24000)
+    chunks = [np.zeros(2400, dtype=np.float32) for _ in range(3)]
+    for _ in stats.wrap(iter(chunks)):
+        time.sleep(0.2)  # simulate blocking playback
+    # Generation itself is milliseconds; consumer took ~0.6s.
+    assert stats.total_s < 0.5
+    assert stats.audio_s == pytest.approx(0.3)
+
+
 def test_stats_rejects_unknown_mode():
     with pytest.raises(ValueError):
         RunStats(mode="nope")

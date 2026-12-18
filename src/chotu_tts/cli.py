@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import queue
 import sys
+import threading
 import time
 from typing import Iterable, Iterator
 
@@ -26,32 +28,59 @@ class RunStats:
         self.label = label
         self.t_start = 0.0
         self.ttfa_s: float | None = None
+        self.last_ts: float | None = None
         self.total_s: float = 0.0
         self.audio_s: float = 0.0
         self.n_samples: int = 0
         self.n_chunks: int = 0
 
     def wrap(self, chunks: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
+        """Measure generation in a producer thread.
+
+        Chunks are timestamped when the model *produces* them, not when the
+        consumer (e.g. blocking playback) drains them, so RTF stays honest
+        even when audio is played in real time.
+        """
         self.t_start = time.perf_counter()
-        for chunk in chunks:
-            now = time.perf_counter()
-            c = np.asarray(chunk, dtype=np.float32).reshape(-1)
+        q: queue.Queue = queue.Queue(maxsize=4)
+        done = object()
+
+        def producer() -> None:
+            try:
+                for chunk in chunks:
+                    q.put((np.asarray(chunk, dtype=np.float32).reshape(-1), time.perf_counter()))
+            except BaseException as e:  # forward errors to the consumer
+                q.put((e, None))
+            q.put((done, None))
+
+        thread = threading.Thread(target=producer, daemon=True)
+        thread.start()
+
+        while True:
+            item, ts = q.get()
+            if item is done:
+                break
+            if isinstance(item, BaseException):
+                raise item
+            c = item
             if c.size == 0:
                 continue
             if self.ttfa_s is None:
-                self.ttfa_s = now - self.t_start
+                self.ttfa_s = ts - self.t_start
+            self.last_ts = ts
             self.n_chunks += 1
             self.n_samples += c.size
             if self.mode == "verbose":
                 audio_s = self.n_samples / self.sample_rate
-                elapsed = now - self.t_start
+                elapsed = ts - self.t_start
                 print(
                     f"[chunk {self.n_chunks:03d}] {c.size:6d} samples | "
                     f"elapsed={elapsed * 1000:8.1f} ms | audio={audio_s:6.2f} s",
                     file=sys.stderr,
                 )
             yield c
-        self.total_s = time.perf_counter() - self.t_start
+        thread.join(timeout=1.0)
+        self.total_s = (self.last_ts - self.t_start) if self.last_ts is not None else 0.0
         self.audio_s = self.n_samples / self.sample_rate
 
     @property
