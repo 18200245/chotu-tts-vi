@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+.venv/
+venv/
+.env
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Project runtime/cache
+.cache/
+outputs/
+runs/
+*.wav
+*.mp3
+*.flac
+*.ogg
+
+# Model weights / large artifacts (HF is canonical)
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.bin
+
+# Local data (root-level only; keep scripts/data tracked)
+/data/
+/datasets/
+.local/

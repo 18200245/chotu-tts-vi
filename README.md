@@ -1,0 +1,101 @@
+# Chotu-TTS
+
+Small, fast, streaming text-to-speech — built for edge/CPU use.
+
+> **Status:** v0.3 repo scaffold in progress. Inference CLI + data pipeline are being built step by step.
+
+- **Hugging Face (models/weights):** https://huggingface.co/KingNish/Chotu-TTS-v0.3
+- **GitHub (code):** https://github.com/KingNish/chotu-tts
+- **License:** Apache-2.0
+
+## What’s in this repo (v0.3)
+
+- `chotu-tts` CLI with `synth` and `stream` subcommands (ONNX + PyTorch backends)
+- Auto-download of model/voice assets from Hugging Face (default: latest v0.3)
+- Cross-platform playback when `--out` is not provided
+- Data pipeline scripts (Kokoro-TTS-based dataset generation + alignment/feature extraction + manifest)
+
+> Model weights are hosted on Hugging Face (canonical). This repo contains code only.
+
+## Quickstart (planned)
+
+```bash
+pip install chotu-tts[onnx]
+# or: pip install chotu-tts[torch]
+# or: pip install chotu-tts[all]
+
+# Synthesize to file (default voice: af_bella)
+chotu-tts synth "Hello world" --backend onnx --out hello.wav
+
+# Stream (plays directly when --out is omitted)
+chotu-tts stream "Hello world" --backend onnx
+
+# PyTorch backend
+chotu-tts synth "Hello world" --backend pt --out hello_pt.wav
+```
+
+## CLI (planned)
+
+```text
+chotu-tts synth  "text" [--voice af_bella] [--model-version v0.3] [--backend auto|onnx|pt]
+                        [--onnx-model fp32|int8_mm|int8_all] [--out out.wav] [--device cpu]
+chotu-tts stream "text" [same options]
+```
+
+- Default voice: `af_bella`
+- Default model version: `v0.3` (hardcoded for now)
+- If `--out` is omitted, audio is played directly (best available system audio backend).
+
+## Voices (v0.3)
+
+`af_heart`, `am_fenrir`, `am_michael`, `af_bella` (default), `am_adam`, `bf_emma`, `bm_lewis`, `af_nicole`
+
+## Data pipeline (v0.3)
+
+The v0.3 dataset was prepared using text + Kokoro-TTS-generated audio. Duration/alignment information was extracted from Kokoro outputs.
+
+Planned scripts in `scripts/data/`:
+
+- `generate_kokoro_dataset.py` — generate audio + metadata from text using Kokoro TTS
+- `align_kokoro_durations.py` — build/align durations from Kokoro outputs
+- `extract_features.py` — extract acoustic features
+- `build_manifest.py` — build train-ready manifest
+- `run_pipeline.py` — orchestrate the pipeline end-to-end
+
+See [`scripts/data/README.md`](scripts/data/README.md).
+
+## Project layout
+
+```text
+src/chotu_tts/      # pip package (CLI, backends, streaming, HF hub)
+scripts/data/       # dataset/data-pipeline scripts
+assets/             # small repo assets
+```
+
+## Development
+
+```bash
+git clone https://github.com/KingNish/chotu-tts
+cd chotu-tts
+pip install -e .[dev]
+```
+
+## Credits
+
+- [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) — used for synthetic data generation during v0.3 dataset preparation.
+
+## Citation
+
+```bibtex
+@misc{chotu-tts-v0-3,
+  title        = {Chotu-TTS v0.3},
+  author       = {KingNish},
+  year         = {2026},
+  howpublished = {\url{https://huggingface.co/KingNish/Chotu-TTS-v0.3}},
+  license      = {Apache-2.0}
+}
+```
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

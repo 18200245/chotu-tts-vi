@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "chotu-tts"
+version = "0.3.0"
+description = "Chotu-TTS v0.3: small, fast, streaming text-to-speech (ONNX + PyTorch)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "KingNish" }]
+keywords = ["tts", "text-to-speech", "streaming", "onnx", "pytorch", "edge-ai"]
+classifiers = [
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+dependencies = [
+  "numpy>=1.26",
+  "huggingface_hub>=0.24",
+]
+
+[project.optional-dependencies]
+onnx = ["onnxruntime>=1.18", "misaki[en]>=0.7.0"]
+torch = ["torch>=2.2", "misaki[en]>=0.7.0"]
+play = ["sounddevice>=0.4.6"]
+all = ["onnxruntime>=1.18", "torch>=2.2", "sounddevice>=0.4.6", "misaki[en]>=0.7.0"]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.scripts]
+chotu-tts = "chotu_tts.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/KingNish/chotu-tts"
+Repository = "https://github.com/KingNish/chotu-tts"
+HuggingFace = "https://huggingface.co/KingNish/Chotu-TTS-v0.3"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/chotu_tts"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
