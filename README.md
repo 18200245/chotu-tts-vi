@@ -10,28 +10,31 @@ Small, fast, streaming text-to-speech — built for edge/CPU use.
 
 ## What’s in this repo (v0.3)
 
-- `chotu-tts` CLI with `synth` and `stream` subcommands (ONNX + PyTorch backends)
-- Auto-download of model/voice assets from Hugging Face (default: latest v0.3)
+- `chotu-tts` CLI with `synth` and `stream` subcommands (ONNX working; PyTorch backend next)
+- Auto-download of model/voice assets from Hugging Face (default: v0.3)
 - Cross-platform playback when `--out` is not provided
-- Data pipeline scripts (Kokoro-TTS-based dataset generation + alignment/feature extraction + manifest)
+- Data pipeline scripts (text.csv + Kokoro-TTS generation + alignment/manifest; feature extraction contract stub)
 
 > Model weights are hosted on Hugging Face (canonical). This repo contains code only.
 
-## Quickstart (planned)
+## Quickstart
 
 ```bash
-pip install chotu-tts[onnx]
-# or: pip install chotu-tts[torch]
-# or: pip install chotu-tts[all]
+pip install "chotu-tts[onnx]"
+# optional: pip install "chotu-tts[torch]" (PT backend WIP)
 
-# Synthesize to file (default voice: af_bella)
+# List voices / models
+chotu-tts voices
+chotu-tts models
+
+# Synthesize to file (default voice: af_bella, default ONNX: int8_mm)
 chotu-tts synth "Hello world" --backend onnx --out hello.wav
 
 # Stream (plays directly when --out is omitted)
 chotu-tts stream "Hello world" --backend onnx
 
-# PyTorch backend
-chotu-tts synth "Hello world" --backend pt --out hello_pt.wav
+# Choose model/voice
+chotu-tts synth "Hello world" --backend onnx --onnx-model int8_all --voice af_heart --out heart.wav
 ```
 
 ## CLI (planned)
