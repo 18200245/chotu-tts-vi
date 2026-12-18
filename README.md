@@ -67,7 +67,7 @@ chotu-tts models
 
 The v0.3 dataset was prepared using text + Kokoro-TTS-generated audio. Duration/alignment information was extracted from Kokoro outputs.
 
-Scripts in `scripts/data/`:
+Scripts in `data/`:
 
 - `generate_kokoro_dataset.py` — generate audio + metadata from text using Kokoro TTS
 - `align_kokoro_durations.py` — build/align durations from Kokoro outputs
@@ -75,15 +75,23 @@ Scripts in `scripts/data/`:
 - `build_manifest.py` — build train-ready manifest
 - `run_pipeline.py` — orchestrate the pipeline end-to-end
 
-See [`scripts/data/README.md`](scripts/data/README.md).
+See [`data/README.md`](data/README.md).
 
 ## Project layout
 
 ```text
-src/chotu_tts/      # pip package (CLI, backends, streaming, HF hub)
-scripts/data/       # dataset/data-pipeline scripts
+chotu_tts/          # pip package: inference CLI only
+  inference/        # backend interface + ONNX / PyTorch runtimes + streaming
+  models.py         # re-exports model definitions from top-level models/
+models/             # all model definitions (shared with training)
+  v03/              # predictor + vocoder
+training/           # training code (repo only, not shipped in the wheel)
+data/               # dataset/data-pipeline scripts (repo only)
+tests/              # unit/ and integration/ tests
 assets/             # small repo assets
 ```
+
+> The `chotu-tts` package ships inference only. `training/` and `data/` stay in the repo and are not included in the wheel.
 
 ## Development
 

@@ -36,7 +36,6 @@ runs/
 *.onnx
 *.bin
 
-# Local data (root-level only; keep scripts/data tracked)
-/data/
+# Local data
 /datasets/
 .local/

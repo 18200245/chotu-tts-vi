@@ -5,7 +5,7 @@ the exact training recipe (DSP features / alignment artifacts). Wire this step
 to the chosen training stack when training code is added.
 
 Usage:
-  python scripts/data/extract_features.py --manifest out/manifest.jsonl --out-dir out/features
+  python data/extract_features.py --manifest out/manifest.jsonl --out-dir out/features
 """
 from __future__ import annotations
 

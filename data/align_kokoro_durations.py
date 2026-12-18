@@ -5,7 +5,7 @@ metadata.jsonl (with `durations`/`phonemes` when present) and writes a cleaned
 alignment.jsonl for downstream feature extraction.
 
 Usage:
-  python scripts/data/align_kokoro_durations.py --meta out/metadata.jsonl --out out/alignment.jsonl
+  python data/align_kokoro_durations.py --meta out/metadata.jsonl --out out/alignment.jsonl
 """
 from __future__ import annotations
 

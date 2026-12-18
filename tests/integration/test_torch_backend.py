@@ -5,7 +5,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from chotu_tts.backends.torch_backend import TorchBackend
+from chotu_tts.inference.torch import TorchBackend
 from chotu_tts.hub import get_pt_model_path
 
 

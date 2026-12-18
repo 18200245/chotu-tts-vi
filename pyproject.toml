@@ -46,7 +46,7 @@ Repository = "https://github.com/KingNish/chotu-tts"
 HuggingFace = "https://huggingface.co/KingNish/Chotu-TTS-v0.3"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/chotu_tts"]
+packages = ["chotu_tts", "models"]
 
 [tool.ruff]
 line-length = 100
@@ -57,3 +57,4 @@ markers = [
   "integration: tests that hit the Hugging Face Hub or run the ONNX model",
 ]
 testpaths = ["tests"]
+pythonpath = ["."]

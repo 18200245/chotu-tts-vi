@@ -151,12 +151,12 @@ def _load_backend(args: argparse.Namespace):
     backend = _pick_backend(args.backend)
     vocab_path = get_vocab_path()
     if backend == "onnx":
-        from .backends.onnx_backend import OnnxBackend
+        from .inference.onnx import OnnxBackend
 
         model_path = get_onnx_model_path(args.onnx_model)
         return backend, OnnxBackend(model_path=model_path, vocab_path=vocab_path, sample_rate=SAMPLE_RATE)
     if backend == "pt":
-        from .backends.torch_backend import TorchBackend
+        from .inference.torch import TorchBackend
 
         model_path = get_pt_model_path()
         return backend, TorchBackend(model_path=str(model_path), device=args.device, sample_rate=SAMPLE_RATE)

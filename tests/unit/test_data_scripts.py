@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / "scripts" / "data"
+DATA = ROOT / "data"
 
 
 def test_read_text_csv_header(tmp_path):

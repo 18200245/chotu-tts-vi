@@ -9,7 +9,7 @@ Feature extraction is separate (extract_features.py) because it depends on the
 model/training feature format.
 
 Usage:
-  python scripts/data/run_pipeline.py --input scripts/data/text.example.csv --out-dir out_data --voice af_heart
+  python data/run_pipeline.py --input data/text.example.csv --out-dir out_data --voice af_heart
 """
 from __future__ import annotations
 

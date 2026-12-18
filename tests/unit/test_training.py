@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from training import train as train_mod
+from training.dataset import build_batch, frame_positions, load_manifest
+from training.losses import delta_std_loss, duration_loss, masked_l1
+
+
+def _make_sample(tmp_path, idx: int, p: int = 8, frames: int = 40):
+    rng = np.random.default_rng(idx)
+    durs = rng.integers(3, 8, size=p).astype(np.int64)
+    # Make durations sum to the frame count for a clean mapping.
+    durs[-1] += max(0, frames - int(durs.sum()))
+    npz = tmp_path / f"s{idx}.npz"
+    np.savez(
+        npz,
+        ids=rng.integers(1, 170, size=p).astype(np.int64),
+        spk_id=np.int64(idx % 8),
+        durs=durs,
+        mcep=rng.normal(size=(frames, 48)).astype(np.float32),
+        bap=rng.random((frames, 5)).astype(np.float32),
+        log_f0=rng.normal(5.0, 0.2, size=frames).astype(np.float32),
+        voicing=rng.random(frames).astype(np.float32),
+        energy=rng.normal(size=frames).astype(np.float32),
+    )
+    return npz
+
+
+def _make_manifest(tmp_path, n: int = 4) -> tuple:
+    rows = []
+    for i in range(n):
+        npz = _make_sample(tmp_path, i)
+        rows.append({"id": f"s{i}", "text": "hello", "feat_path": str(npz), "spk_id": i % 8})
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    return manifest, rows
+
+
+def test_load_manifest(tmp_path):
+    manifest, rows = _make_manifest(tmp_path, 3)
+    loaded = load_manifest(manifest)
+    assert len(loaded) == 3
+    assert loaded[0]["id"] == "s0"
+
+
+def test_frame_positions_maps_to_phonemes():
+    durs = np.array([5, 5, 5], dtype=np.int64)
+    phon, pos = frame_positions(durs, start=0, n_frames=15)
+    assert phon.tolist() == [0] * 5 + [1] * 5 + [2] * 5
+    assert pos.shape == (15, 6)
+    assert np.isfinite(pos).all()
+
+
+def test_build_batch_shapes(tmp_path):
+    _, rows = _make_manifest(tmp_path, 2)
+    rng = np.random.default_rng(0)
+    batch = build_batch(rows, crop_frames=16, rng=rng)
+    assert batch["ids"].shape[0] == 2
+    assert batch["pos"].shape == (2, 16, 6)
+    assert batch["mcep"].shape == (2, 16, 48)
+    assert batch["f_mask"].shape == (2, 16)
+    assert batch["p_mask"].sum() > 0
+
+
+def test_losses_finite():
+    pred = torch.randn(2, 10)
+    target = torch.randn(2, 10)
+    mask = torch.ones(2, 10)
+    assert torch.isfinite(delta_std_loss(pred, target, mask))
+    assert torch.isfinite(masked_l1(pred, target, mask))
+    durs = torch.randint(1, 6, (2, 4))
+    assert torch.isfinite(duration_loss(torch.randn(2, 4), durs, torch.ones(2, 4)))
+
+
+def test_train_smoke_and_resume(tmp_path):
+    manifest, _ = _make_manifest(tmp_path, 4)
+    out = tmp_path / "run"
+    train_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(out),
+            "--steps", "3",
+            "--batch-size", "2",
+            "--crop-frames", "16",
+            "--save-every", "3",
+            "--log-every", "1",
+            "--val-every", "3",
+            "--val-fraction", "0.5",
+        ]
+    )
+    ckpt = out / "checkpoints" / "v03_s1_latest.pt"
+    assert ckpt.exists()
+    saved = torch.load(ckpt, map_location="cpu", weights_only=False)
+    assert saved["step"] == 3
+    assert "model_config" in saved
+    log_lines = (out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    assert len(log_lines) >= 1
+    assert np.isfinite(json.loads(log_lines[-1])["loss"])
+
+    # Resume for 2 more steps.
+    train_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(out),
+            "--steps", "5",
+            "--batch-size", "2",
+            "--crop-frames", "16",
+            "--save-every", "2",
+            "--log-every", "1",
+            "--val-every", "100",
+            "--resume", str(ckpt),
+        ]
+    )
+    resumed = torch.load(out / "checkpoints" / "v03_s1_latest.pt", map_location="cpu", weights_only=False)
+    assert resumed["step"] == 5
+
+
+def test_missing_feat_path_errors(tmp_path):
+    manifest = tmp_path / "m.jsonl"
+    manifest.write_text(json.dumps({"id": "x", "text": "hi"}) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="feat_path"):
+        build_batch(load_manifest(manifest), crop_frames=8, rng=np.random.default_rng(0))

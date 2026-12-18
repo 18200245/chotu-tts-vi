@@ -1,7 +1,7 @@
 """Build a train-ready manifest from metadata.jsonl produced by generate_kokoro_dataset.py.
 
 Usage:
-  python scripts/data/build_manifest.py --meta out/metadata.jsonl --out out/manifest.jsonl
+  python data/build_manifest.py --meta out/metadata.jsonl --out out/manifest.jsonl
 """
 from __future__ import annotations
 
