@@ -243,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:
             group["lr"] = args.lr_d * scale
         batch_rows = [train_rows[int(rng.integers(0, len(train_rows)))] for _ in range(args.batch_size)]
         b = build_vocoder_batch(batch_rows, args.crop_frames, rng)
+        b = {k: v.to(args.device) for k, v in b.items()}
         wav_gt = b["wav"].to(args.device)
         fm = b["f_mask"].to(args.device)
         t_use = int(fm.sum(dim=1).min().item()) or args.crop_frames
@@ -346,6 +347,7 @@ def main(argv: list[str] | None = None) -> int:
                 predictor.eval()
             with torch.inference_mode():
                 eb = build_vocoder_batch(val_rows, args.crop_frames, np.random.default_rng(1234))
+                eb = {k: v.to(args.device) for k, v in eb.items()}
                 wav_gt_e = eb["wav"].to(args.device)
                 fm_e = eb["f_mask"].to(args.device)
                 t_e = int(fm_e.sum(dim=1).min().item()) or args.crop_frames

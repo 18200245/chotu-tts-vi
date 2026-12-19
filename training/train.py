@@ -291,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:
             train_rows[int(rng.integers(0, len(train_rows)))] for _ in range(cfg.batch_size)
         ]
         batch = build_batch(batch_rows, cfg.crop_frames, rng)
+        batch = {k: v.to(cfg.device) for k, v in batch.items()}
         loss, parts = _forward_loss(model, batch, cfg)
 
         opt.zero_grad(set_to_none=True)
@@ -318,9 +319,11 @@ def main(argv: list[str] | None = None) -> int:
             with torch.inference_mode():
                 if eval_voc is None:
                     vb = build_batch(val_rows, cfg.crop_frames, np.random.default_rng(0))
+                    vb = {k: v.to(cfg.device) for k, v in vb.items()}
                     v = _val_metrics(model, vb, cfg)
                 else:
                     vb = build_vocoder_batch(val_rows, cfg.crop_frames, np.random.default_rng(0))
+                    vb = {k: v.to(cfg.device) for k, v in vb.items()}
                     out = predictor_outputs(model, vb)
                     t_use = int(vb["f_mask"].sum(dim=1).min().item()) or cfg.crop_frames
                     t_use = min(max(t_use, 1), cfg.crop_frames)
