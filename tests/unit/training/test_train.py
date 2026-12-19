@@ -247,6 +247,42 @@ def test_lr_scale_cosine():
     assert lr_scale(5, 100, schedule="constant") == 1.0
 
 
+def test_bap_loss_is_l1():
+    from training.train import _bap_loss
+
+    pred = torch.tensor([[[0.999, 0.999]]])
+    target = torch.ones(1, 1, 2)
+    mask = torch.ones(1, 1)  # [B, T]
+    l1 = _bap_loss(pred, target, mask).item()
+    assert l1 == pytest.approx(0.002, abs=1e-6)
+    # The old BCE-with-logits on the squashed value has a large floor.
+    old = torch.nn.functional.binary_cross_entropy_with_logits(pred, target).item()
+    assert old > 0.3
+    assert old > 100 * l1
+
+
+def test_latent_weight_zero_removes_term(tmp_path):
+    from training.config import TrainConfig
+
+    _, rows = _make_manifest(tmp_path, 1)
+    batch = build_batch(rows, crop_frames=8, rng=np.random.default_rng(0))
+    b, t = batch["ids"].shape[0], batch["f_mask"].shape[1]
+    out = {
+        "log_dur": torch.zeros(b, batch["ids"].shape[1]),
+        "lf0": torch.zeros_like(batch["lf0"]),
+        "voi": torch.zeros_like(batch["voi"]),
+        "mcep": torch.zeros_like(batch["mcep"]),
+        "bap": torch.full_like(batch["bap"], 0.5),
+        "latent": torch.ones(b, t, 32),
+        "energy": torch.zeros_like(batch["energy"]),
+        "dec_spk": torch.zeros(b, 128),
+    }
+    base = dict(manifest=tmp_path / "m.jsonl", out_dir=tmp_path, stage=3)
+    l0, _ = train_mod._loss_from_outputs(out, batch, TrainConfig(**base, w_latent=0.0))
+    l1, _ = train_mod._loss_from_outputs(out, batch, TrainConfig(**base, w_latent=0.1))
+    assert l0 < l1  # the latent regularizer contributes when enabled
+
+
 def test_train_stage1_smoke(tmp_path):
     manifest, _ = _make_manifest(tmp_path, 2)
     out = tmp_path / "run"

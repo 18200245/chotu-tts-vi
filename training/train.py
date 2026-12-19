@@ -90,6 +90,15 @@ def predictor_outputs(model: ChotuV03Predictor, batch: dict[str, torch.Tensor]) 
     }
 
 
+def _bap_loss(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """BAP is a probability (sigmoid-squashed), so L1 is the right objective.
+
+    BCE-with-logits on the squashed value has a large irreducible floor
+    (best case ~0.31 for a target of 1.0) and vanishing gradients.
+    """
+    return masked_l1(pred, target, mask)
+
+
 def _loss_from_outputs(
     out: dict[str, torch.Tensor], batch: dict[str, torch.Tensor], cfg: TrainConfig
 ):
@@ -98,7 +107,7 @@ def _loss_from_outputs(
     l_mcep = masked_l1(out["mcep"], batch["mcep"], f_mask)
     l_lf0 = delta_std_loss(out["lf0"], batch["lf0"], f_mask * (batch["voi"] > 0.5).float())
     l_energy = delta_std_loss(out["energy"], batch["energy"], f_mask)
-    l_bap = masked_bce_logits(out["bap"], batch["bap"], f_mask)
+    l_bap = _bap_loss(out["bap"], batch["bap"], f_mask)
     l_voi = masked_bce_logits(
         out["voi"].clamp(1e-4, 1 - 1e-4).logit(), batch["voi"], f_mask
     )

@@ -92,6 +92,21 @@ def _save(path: Path, state: dict) -> None:
     torch.save(state, path)
 
 
+def _init_voice_table_from_spk_emb(predictor, ck: dict) -> tuple[int, int] | None:
+    """Copy a trained speaker table into the decoder half of voice_table."""
+    sd = ck.get("spk_emb_state_dict")
+    if not sd or "weight" not in sd:
+        return None
+    w = sd["weight"]
+    vt = predictor.voice_table
+    enc_dim = predictor.enc_dim
+    n = min(w.shape[0], vt.shape[0])
+    d = min(w.shape[1], vt.shape[1] - enc_dim)
+    with torch.no_grad():
+        vt[:n, enc_dim : enc_dim + d] = w[:n, :d].to(vt.device, vt.dtype)
+    return n, d
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Train Chotu-TTS v0.3 vocoder / E2E")
     ap.add_argument("--manifest", required=True)
@@ -103,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--crop-frames", type=int, default=64)
     ap.add_argument("--lr-g", type=float, default=1e-4)
     ap.add_argument("--lr-d", type=float, default=2e-4)
+    ap.add_argument("--lr-voc-mult", type=float, default=None,
+                    help="Vocoder LR multiplier (default: 1.0 stage 3, 0.25 stage 4)")
     ap.add_argument("--weight-decay", type=float, default=0.01)
     ap.add_argument("--lr-schedule", choices=["constant", "cosine"], default="cosine")
     ap.add_argument("--warmup-steps", type=int, default=0)
@@ -115,7 +132,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", default=None)
     ap.add_argument("--init-ckpt", default=None, help="Optional .pt with vocoder_state_dict to initialize")
-    ap.add_argument("--init-predictor", default=None, help="Stage 4: predictor checkpoint (e.g. runs/v03_s2/checkpoints/v03_s2_latest.pt)")
+    ap.add_argument("--init-predictor", default=None,
+                    help="Stage 4: predictor checkpoint (e.g. runs/v03_s2/checkpoints/v03_s2_latest.pt)")
+    ap.add_argument("--init-voice-table", action=argparse.BooleanOptionalAction, default=True,
+                    help="Stage 4: copy --init-ckpt speaker vectors into voice_table[:, enc_dim:]")
     ap.add_argument("--disc-size", choices=["full", "small"], default="full",
                     help="small = low-memory discriminator config for CPU boxes")
     ap.add_argument("--w-adv", type=float, default=1.0)
@@ -123,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--w-mel", type=float, default=2.0)
     ap.add_argument("--w-spec", type=float, default=1.0)
     ap.add_argument("--w-pred", type=float, default=1.0, help="Stage 4: predictor feature/duration loss weight")
+    ap.add_argument("--pred-w-latent", type=float, default=0.0,
+                    help="Stage 4: weight of the latent->0 regularizer (default 0: latent feeds the vocoder)")
     ap.add_argument("--w-wss", type=float, default=0.0, help="Speaker-similarity loss weight (0 = off)")
     ap.add_argument("--wss-every", type=int, default=1,
                     help="Apply the WSS loss every N steps (1 = every step)")
@@ -161,21 +183,35 @@ def main(argv: list[str] | None = None) -> int:
 
     spk_emb = None
     predictor = None
-    gen_params = list(voc.parameters())
     if args.stage == 3:
         # Training-side speaker table; at inference the decoder uses the
         # model's voice_table (defined by the data the user provides).
         spk_emb = torch.nn.Embedding(num_speakers, DEC_SPK_DIM).to(args.device)
-        gen_params += list(spk_emb.parameters())
     else:
         predictor = ChotuV03Predictor().to(args.device).train()
-        gen_params += list(predictor.parameters())
 
-    opt_g = torch.optim.AdamW(gen_params, lr=args.lr_g, betas=(0.8, 0.99), weight_decay=args.weight_decay)
+    voc_mult = args.lr_voc_mult
+    if voc_mult is None:
+        voc_mult = 0.25 if args.stage == 4 else 1.0
+    if args.stage == 3:
+        gen_groups = [{"params": list(voc.parameters()) + list(spk_emb.parameters()), "lr": args.lr_g}]
+    else:
+        gen_groups = [
+            {"params": list(predictor.parameters()), "lr": args.lr_g},
+            {"params": list(voc.parameters()), "lr": args.lr_g * voc_mult},
+        ]
+    opt_g = torch.optim.AdamW(gen_groups, betas=(0.8, 0.99), weight_decay=args.weight_decay)
     opt_d = torch.optim.AdamW(disc.parameters(), lr=args.lr_d, betas=(0.8, 0.99), weight_decay=args.weight_decay)
+    for group in list(opt_g.param_groups) + list(opt_d.param_groups):
+        group["base_lr"] = group["lr"]
+    gen_params = [p for g in opt_g.param_groups for p in g["params"]]
     n_gen = sum(p.numel() for p in gen_params)
     n_disc = sum(p.numel() for p in disc.parameters())
-    print(f"[stage {args.stage}] trainable: generator {n_gen:,} params, discriminator {n_disc:,} params", flush=True)
+    print(
+        f"[stage {args.stage}] trainable: generator {n_gen:,} params "
+        f"(vocoder lr x{voc_mult:g}), discriminator {n_disc:,} params",
+        flush=True,
+    )
     start_step = 0
 
     if args.init_ckpt:
@@ -193,6 +229,16 @@ def main(argv: list[str] | None = None) -> int:
             flush=True,
         )
 
+    if args.stage == 4 and args.init_ckpt and args.init_voice_table and predictor is not None:
+        vck = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
+        res = _init_voice_table_from_spk_emb(predictor, vck)
+        if res is not None:
+            print(
+                f"[init] voice_table[:, {predictor.enc_dim}:] <- spk_emb "
+                f"({res[0]} rows, {res[1]} dims)",
+                flush=True,
+            )
+
     if args.resume:
         ck = torch.load(args.resume, map_location="cpu", weights_only=False)
         voc.load_state_dict(ck["vocoder_state_dict"])
@@ -201,11 +247,16 @@ def main(argv: list[str] | None = None) -> int:
         if predictor is not None and "predictor_state_dict" in ck:
             predictor.load_state_dict(ck["predictor_state_dict"])
         disc.load_state_dict(ck["disc_state_dict"])
-        try:
-            opt_g.load_state_dict(ck["opt_g_state_dict"])
-            opt_d.load_state_dict(ck["opt_d_state_dict"])
-        except Exception as e:  # param groups changed between stages
-            print(f"[resume] optimizer state skipped: {e}", flush=True)
+        for name, opt, key in (("opt_g", opt_g, "opt_g_state_dict"), ("opt_d", opt_d, "opt_d_state_dict")):
+            try:
+                opt.load_state_dict(ck[key])
+            except Exception as e:  # param groups changed between stages
+                print(f"[resume] {name} state skipped: {e}", flush=True)
+        bases_g = [args.lr_g] + [args.lr_g * voc_mult] * (len(opt_g.param_groups) - 1)
+        for group, base in zip(opt_g.param_groups, bases_g):
+            group["base_lr"] = base
+        for group in opt_d.param_groups:
+            group["base_lr"] = args.lr_d
         start_step = int(ck.get("step", 0))
         print(f"[resume] {args.resume} @ step {start_step}", flush=True)
         if start_step >= args.steps:
@@ -230,7 +281,11 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     pred_cfg = TrainConfig(
-        manifest=Path(args.manifest), out_dir=out_dir, stage=3, dur_loss="mse"
+        manifest=Path(args.manifest),
+        out_dir=out_dir,
+        stage=3,
+        dur_loss="mse",
+        w_latent=args.pred_w_latent,
     )
 
     cfg = vars(args).copy()
@@ -241,9 +296,9 @@ def main(argv: list[str] | None = None) -> int:
     for step in range(start_step, args.steps):
         scale = lr_scale(step, args.steps, args.warmup_steps, args.min_lr_ratio, args.lr_schedule)
         for group in opt_g.param_groups:
-            group["lr"] = args.lr_g * scale
+            group["lr"] = group["base_lr"] * scale
         for group in opt_d.param_groups:
-            group["lr"] = args.lr_d * scale
+            group["lr"] = group["base_lr"] * scale
         batch_rows = [train_rows[int(rng.integers(0, len(train_rows)))] for _ in range(args.batch_size)]
         b = build_vocoder_batch(batch_rows, args.crop_frames, rng)
         b = {k: v.to(args.device) for k, v in b.items()}
