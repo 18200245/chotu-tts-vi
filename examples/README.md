@@ -20,7 +20,6 @@ End-to-end GPU walkthrough:
 ## Requirements
 
 - Google Colab with a **GPU** runtime (Runtime > Change runtime type > GPU)
-- The GitHub repo is private at the moment: set `GITHUB_TOKEN` in the setup cell
 
 ## Running locally (CPU)
 
