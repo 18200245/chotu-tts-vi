@@ -210,10 +210,17 @@ class PerceptualLosses:
         self.wss_model = SpeakerEmbedding().to(device) if wss else None
         self.utmos_model = UTMOSScorer().to(device) if utmos else None
 
-    def __call__(self, fake: torch.Tensor, real: torch.Tensor, sr: int) -> dict[str, torch.Tensor]:
+    def __call__(
+        self,
+        fake: torch.Tensor,
+        real: torch.Tensor,
+        sr: int,
+        use_wss: bool = True,
+        use_utmos: bool = True,
+    ) -> dict[str, torch.Tensor]:
         out: dict[str, torch.Tensor] = {}
-        if self.wss_model is not None:
+        if self.wss_model is not None and use_wss:
             out["wss"] = wss_loss(self.wss_model, fake, real, sr)
-        if self.utmos_model is not None:
+        if self.utmos_model is not None and use_utmos:
             out["utmos"] = utmos_loss(self.utmos_model, fake, sr)
         return out

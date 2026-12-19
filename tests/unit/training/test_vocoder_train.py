@@ -139,10 +139,16 @@ def test_vocoder_train_smoke(tmp_path, monkeypatch):
 
 class _StubPerceptual:
     def __init__(self, device="cpu", wss=False, utmos=False):
-        assert wss and utmos
+        self.wss = wss
+        self.utmos = utmos
 
-    def __call__(self, fake, real, sr):
-        return {"wss": (1.0 - fake.mean() * 0), "utmos": -fake.mean() * 0 - 3.0}
+    def __call__(self, fake, real, sr, use_wss=True, use_utmos=True):
+        out = {}
+        if use_wss:
+            out["wss"] = 1.0 - fake.mean() * 0
+        if use_utmos:
+            out["utmos"] = -fake.mean() * 0 - 3.0
+        return out
 
 
 def _tiny_disc():
@@ -180,6 +186,30 @@ def test_vocoder_stage3_perceptual_losses(tmp_path, monkeypatch):
     assert {"mel_sim", "wss_sim", "utmos"} <= set(eval_rec)
     saved = torch.load(out / "checkpoints" / "v03_s3_latest.pt", map_location="cpu", weights_only=False)
     assert "spk_emb_state_dict" in saved
+
+
+def test_utmos_loss_every_n_steps(tmp_path, monkeypatch):
+    manifest = _make_manifest(tmp_path, 1)
+    out = tmp_path / "run"
+    monkeypatch.setattr(tv_mod, "CombinedDiscriminators", _tiny_disc)
+    monkeypatch.setattr(tv_mod, "PerceptualLosses", _StubPerceptual)
+    tv_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(out),
+            "--steps", "2",
+            "--batch-size", "1",
+            "--crop-frames", "8",
+            "--save-every", "2",
+            "--log-every", "1",
+            "--w-utmos", "1.0",
+            "--utmos-every", "2",
+            "--eval-every", "0",
+        ]
+    )
+    recs = [json.loads(x) for x in (out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()]
+    assert "utmos" not in recs[0]  # step 1: skipped
+    assert "utmos" in recs[1]      # step 2: applied
 
 
 def test_vocoder_stage4_e2e_smoke(tmp_path, monkeypatch):
