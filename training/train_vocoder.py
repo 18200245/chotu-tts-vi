@@ -133,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--val-fraction", type=float, default=0.05)
     ap.add_argument("--eval-wss", action="store_true", help="Load WeSpeaker for eval even if not a training loss")
     ap.add_argument("--eval-utmos", action="store_true", help="Load UTMOS for eval even if not a training loss")
+    ap.add_argument("--perceptual-device", default=None,
+                    help="Device for WSS/UTMOS models (default: --device; 'cpu' saves GPU memory)")
     args = ap.parse_args(argv)
 
     torch.manual_seed(args.seed)
@@ -216,12 +218,13 @@ def main(argv: list[str] | None = None) -> int:
     perceptual = None
     if args.w_wss > 0 or args.w_utmos > 0 or args.eval_wss or args.eval_utmos:
         perceptual = PerceptualLosses(
-            device=args.device,
+            device=args.perceptual_device or args.device,
             wss=args.w_wss > 0 or args.eval_wss,
             utmos=args.w_utmos > 0 or args.eval_utmos,
         )
         print(
-            f"[perceptual] wss={args.w_wss > 0 or args.eval_wss} "
+            f"[perceptual] device={args.perceptual_device or args.device} "
+            f"wss={args.w_wss > 0 or args.eval_wss} "
             f"utmos={args.w_utmos > 0 or args.eval_utmos}",
             flush=True,
         )
@@ -307,10 +310,10 @@ def main(argv: list[str] | None = None) -> int:
                     wav_fake, wav_gt, FS, use_wss=use_wss, use_utmos=use_utmos
                 )
                 if "wss" in perc:
-                    g_loss = g_loss + args.w_wss * perc["wss"]
+                    g_loss = g_loss + args.w_wss * perc["wss"].to(g_loss.device)
                     parts["wss"] = float(perc["wss"].detach())
                 if "utmos" in perc:
-                    g_loss = g_loss + args.w_utmos * perc["utmos"]
+                    g_loss = g_loss + args.w_utmos * perc["utmos"].to(g_loss.device)
                     parts["utmos"] = float(perc["utmos"].detach())
 
         opt_g.zero_grad(set_to_none=True)

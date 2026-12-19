@@ -218,6 +218,8 @@ class PerceptualLosses:
         use_wss: bool = True,
         use_utmos: bool = True,
     ) -> dict[str, torch.Tensor]:
+        fake = fake.to(self.device)
+        real = real.to(self.device)
         out: dict[str, torch.Tensor] = {}
         if self.wss_model is not None and use_wss:
             out["wss"] = wss_loss(self.wss_model, fake, real, sr)
