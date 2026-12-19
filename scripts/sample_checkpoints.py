@@ -29,8 +29,12 @@ VOICE = "af_heart"
 
 def _load_predictor(path: Path) -> ChotuV03Predictor:
     ck = torch.load(path, map_location="cpu", weights_only=False)
-    model = ChotuV03Predictor(ck.get("model_config") or {})
-    model.load_state_dict(ck["model_state_dict"])
+    cfg = ck.get("model_config") or ck.get("predictor_config") or {}
+    sd = ck.get("model_state_dict") or ck.get("predictor_state_dict")
+    if sd is None:
+        raise KeyError(f"{path}: no model_state_dict/predictor_state_dict")
+    model = ChotuV03Predictor(cfg)
+    model.load_state_dict(sd)
     return model.eval()
 
 
