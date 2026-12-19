@@ -1,0 +1,104 @@
+#!/usr/bin/env python
+"""Synthesize one sample from each stage checkpoint so they can be listened to.
+
+For each stage it uses the most complete available pair of models:
+
+  s1 (dur head)  : predictor s1 + vocoder s2
+  s2 (vocoder)   : predictor s1 + vocoder s2
+  s3 (predictor) : predictor s3 + vocoder s2
+  s4 (E2E)       : predictor s4 + vocoder s4
+
+Usage:
+    python scripts/sample_checkpoints.py --run-dir runs/short50 --out-dir runs/short50/samples
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import soundfile as sf
+import torch
+
+from cli.hub import get_vocab_path
+from cli.textnorm import text_to_phoneme_ids
+from models.v03 import ChotuV03Predictor, ChotuV03Vocoder
+
+TEXT = "Hello, this is Chotu speaking from a training checkpoint."
+VOICE = "af_heart"
+
+
+def _load_predictor(path: Path) -> ChotuV03Predictor:
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    model = ChotuV03Predictor(ck.get("model_config") or {})
+    model.load_state_dict(ck["model_state_dict"])
+    return model.eval()
+
+
+def _load_vocoder(path: Path):
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    voc = ChotuV03Vocoder(ck.get("vocoder_config") or {})
+    voc.load_state_dict(ck["vocoder_state_dict"])
+    spk_emb = None
+    if ck.get("spk_emb_state_dict"):
+        w = ck["spk_emb_state_dict"]["weight"]
+        spk_emb = torch.nn.Embedding(w.shape[0], w.shape[1])
+        spk_emb.load_state_dict(ck["spk_emb_state_dict"])
+        spk_emb.eval()
+    return voc.eval(), spk_emb
+
+
+def _synth(pred, voc, spk_emb, use_voice_table: bool, vocab: Path) -> torch.Tensor:
+    ids = torch.tensor(text_to_phoneme_ids(TEXT, vocab, VOICE), dtype=torch.long)[None]
+    spk = torch.zeros(1, dtype=torch.long)
+    with torch.inference_mode():
+        enc, log_dur = pred.encode_phonemes(ids, spk)
+        durs = torch.round(torch.exp(log_dur)).clamp(min=1).long()[0]
+        exp_enc, pos = pred.build_expansion_single(enc, durs)
+        dec_spk = pred.get_dec_spk(spk) if use_voice_table else spk_emb(spk)
+        lf0, voi, mcep, bap, lat, energy = pred.decode_frames_voice(exp_enc, pos, dec_spk)
+        return voc(lf0, voi, mcep, bap, lat, energy, dec_spk)[0]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run-dir", required=True)
+    ap.add_argument("--out-dir", default=None)
+    args = ap.parse_args(argv)
+
+    run = Path(args.run_dir)
+    out = Path(args.out_dir) if args.out_dir else run / "samples"
+    out.mkdir(parents=True, exist_ok=True)
+    vocab = get_vocab_path()
+
+    ck = {
+        "s1": run / "s1" / "checkpoints" / "v03_s1_latest.pt",
+        "s2": run / "s2" / "checkpoints" / "v03_s2_latest.pt",
+        "s3": run / "s3" / "checkpoints" / "v03_s3_latest.pt",
+        "s4": run / "s4" / "checkpoints" / "v03_s4_latest.pt",
+    }
+    jobs = [
+        ("s1_durhead", "s1", "s2", False),
+        ("s2_vocoder", "s1", "s2", False),
+        ("s3_predictor", "s3", "s2", False),
+        ("s4_e2e", "s4", "s4", True),
+    ]
+    preds: dict[str, ChotuV03Predictor] = {}
+    vocs: dict[str, tuple] = {}
+    for name, p, v, use_vt in jobs:
+        if not ck[p].exists() or not ck[v].exists():
+            print(f"[skip] {name}: missing {ck[p] if not ck[p].exists() else ck[v]}")
+            continue
+        if p not in preds:
+            preds[p] = _load_predictor(ck[p])
+        if v not in vocs:
+            vocs[v] = _load_vocoder(ck[v])
+        voc, spk_emb = vocs[v]
+        wav = _synth(preds[p], voc, spk_emb, use_vt, vocab)
+        path = out / f"{name}.wav"
+        sf.write(str(path), wav.numpy(), 24000)
+        print(f"[ok] {name}: {len(wav) / 24000:.2f}s -> {path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

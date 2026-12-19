@@ -201,8 +201,11 @@ def main(argv: list[str] | None = None) -> int:
 
     model = ChotuV03Predictor(cfg.model_cfg).to(cfg.device).train()
     trainable = _apply_stage_freezing(model, cfg.stage)
+    n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    n_total = sum(p.numel() for p in model.parameters())
     print(
-        f"[stage {cfg.stage}] trainable: {len(trainable)} tensors "
+        f"[stage {cfg.stage}] trainable: {len(trainable)} tensors, "
+        f"{n_train:,} params ({n_train / n_total:.1%} of {n_total:,}) "
         f"({', '.join(sorted({n.split('.')[0] for n in trainable}))})",
         flush=True,
     )

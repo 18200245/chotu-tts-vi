@@ -161,6 +161,9 @@ def main(argv: list[str] | None = None) -> int:
 
     opt_g = torch.optim.AdamW(gen_params, lr=args.lr_g, betas=(0.8, 0.99), weight_decay=args.weight_decay)
     opt_d = torch.optim.AdamW(disc.parameters(), lr=args.lr_d, betas=(0.8, 0.99), weight_decay=args.weight_decay)
+    n_gen = sum(p.numel() for p in gen_params)
+    n_disc = sum(p.numel() for p in disc.parameters())
+    print(f"[stage {args.stage}] trainable: generator {n_gen:,} params, discriminator {n_disc:,} params", flush=True)
     start_step = 0
 
     if args.init_ckpt:
