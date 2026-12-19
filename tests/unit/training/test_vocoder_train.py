@@ -125,10 +125,10 @@ def test_vocoder_train_smoke(tmp_path, monkeypatch):
             "--log-every", "1",
         ]
     )
-    ckpt = out / "checkpoints" / "v03_s2_latest.pt"
+    ckpt = out / "checkpoints" / "v03_s3_latest.pt"
     assert ckpt.exists()
     saved = torch.load(ckpt, map_location="cpu", weights_only=False)
-    assert saved["stage"] == 2
+    assert saved["stage"] == 3
     assert saved["step"] == 2
     assert "vocoder_state_dict" in saved
     assert "disc_state_dict" in saved
@@ -154,7 +154,7 @@ def _tiny_disc():
     )
 
 
-def test_vocoder_stage2_perceptual_losses(tmp_path, monkeypatch):
+def test_vocoder_stage3_perceptual_losses(tmp_path, monkeypatch):
     manifest = _make_manifest(tmp_path, 2)
     out = tmp_path / "run"
     monkeypatch.setattr(tv_mod, "CombinedDiscriminators", _tiny_disc)
@@ -163,7 +163,7 @@ def test_vocoder_stage2_perceptual_losses(tmp_path, monkeypatch):
         [
             "--manifest", str(manifest),
             "--out-dir", str(out),
-            "--stage", "2",
+            "--stage", "3",
             "--steps", "1",
             "--batch-size", "1",
             "--crop-frames", "8",
@@ -178,7 +178,7 @@ def test_vocoder_stage2_perceptual_losses(tmp_path, monkeypatch):
     assert "wss" in rec and "utmos" in rec
     eval_rec = json.loads((out / "eval_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
     assert {"mel_sim", "wss_sim", "utmos"} <= set(eval_rec)
-    saved = torch.load(out / "checkpoints" / "v03_s2_latest.pt", map_location="cpu", weights_only=False)
+    saved = torch.load(out / "checkpoints" / "v03_s3_latest.pt", map_location="cpu", weights_only=False)
     assert "spk_emb_state_dict" in saved
 
 

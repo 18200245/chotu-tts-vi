@@ -1,7 +1,7 @@
 """Chotu-TTS v0.3 vocoder / end-to-end training.
 
 Stages (v0.3 recipe):
-  2: vocoder only      - GAN + reconstruction + WSS + UTMOS
+  3: vocoder only      - GAN + reconstruction + WSS + UTMOS
   4: end-to-end        - full predictor + vocoder, nothing frozen,
                          predictor loss + GAN + reconstruction + WSS + UTMOS
 
@@ -12,10 +12,10 @@ Data comes from the same manifest contract as training/train.py (feat npz +
 audio_path). Usage:
 
     python training/train_vocoder.py --manifest out/manifest_with_feats.jsonl \\
-        --out-dir runs/v03_s2 --stage 2 --steps 1000
+        --out-dir runs/v03_s3 --stage 3 --steps 1000
 
     python training/train_vocoder.py --manifest out/manifest_with_feats.jsonl \\
-        --out-dir runs/v03_s4 --stage 4 --init-predictor runs/v03_s3/checkpoints/v03_s3_latest.pt
+        --out-dir runs/v03_s4 --stage 4 --init-predictor runs/v03_s2/checkpoints/v03_s2_latest.pt
 """
 from __future__ import annotations
 
@@ -96,8 +96,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Train Chotu-TTS v0.3 vocoder / E2E")
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--stage", type=int, choices=[2, 4], default=2,
-                    help="2: vocoder only; 4: end-to-end (predictor + vocoder)")
+    ap.add_argument("--stage", type=int, choices=[3, 4], default=3,
+                    help="3: vocoder only; 4: end-to-end (predictor + vocoder)")
     ap.add_argument("--steps", type=int, default=1000)
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--crop-frames", type=int, default=64)
@@ -156,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
     spk_emb = None
     predictor = None
     gen_params = list(voc.parameters())
-    if args.stage == 2:
+    if args.stage == 3:
         # Training-side speaker table; at inference the decoder uses the
         # model's voice_table (defined by the data the user provides).
         spk_emb = torch.nn.Embedding(num_speakers, DEC_SPK_DIM).to(args.device)
@@ -250,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
 
         p_loss = None
         p_parts: dict[str, float] = {}
-        if args.stage == 2:
+        if args.stage == 3:
             lf0 = b["lf0"].to(args.device)[:, :t_use]
             voi = b["voi"].to(args.device)[:, :t_use]
             mcep = b["mcep"].to(args.device)[:, :t_use]
@@ -342,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
                 t_e = int(fm_e.sum(dim=1).min().item()) or args.crop_frames
                 t_e = min(max(t_e, 1), args.crop_frames)
                 wav_gt_e = wav_gt_e[:, : t_e * HOP_80HZ]
-                if args.stage == 2:
+                if args.stage == 3:
                     dec_spk_e = spk_emb(eb["spk"].to(args.device))
                     lat_e = torch.zeros(len(eb["spk"]), t_e, 32, device=args.device)
                     wav_fake_e = voc(

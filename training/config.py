@@ -42,6 +42,7 @@ class TrainConfig:
     resume: Path | None = None
     model_cfg: dict[str, Any] = field(default_factory=dict)
     stage: int = 3
+    stage1_scope: str = "encoder"
     dur_loss: str = "mse"
     lr_schedule: str = "cosine"
     warmup_steps: int = 0

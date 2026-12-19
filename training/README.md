@@ -29,27 +29,28 @@ Each `feat_path` is an `.npz` produced by `data/extract_features.py`:
 
 | Stage | Script | What trains | Frozen |
 |---|---|---|---|
-| 1 | `training/train.py --stage 1` | duration head | everything else |
-| 2 | `training/train_vocoder.py --stage 2` | vocoder (+ speaker table) | predictor not used |
-| 3 | `training/train.py --stage 3` | predictor incl. latent | voice table |
+| 1 | `training/train.py --stage 1` | duration path: `emb`, `voice_table`, `encoder`, `dur_head` | decoder path |
+| 2 | `training/train.py --stage 2` | predictor decoder path: `dec_in`, `dec_spk_proj`, `dec_film`, `decoder`, `out_head` | `emb`, `encoder`, `dur_head`, `voice_table` |
+| 3 | `training/train_vocoder.py --stage 3` | full vocoder (+ speaker table) | predictor not used |
 | 4 | `training/train_vocoder.py --stage 4` | predictor + vocoder end-to-end | nothing |
 
 ```bash
-# Stage 1: duration head, validation reports MAE / Pearson r / total ratio vs GT
+# Stage 1: duration path, validation reports MAE / Pearson r / total ratio vs GT
 .venv/Scripts/python.exe training/train.py --manifest out/manifest_with_feats.jsonl \
   --out-dir runs/v03_s1 --stage 1 --dur-loss mse
 
-# Stage 2: vocoder only, with speaker similarity + UTMOS
-.venv/Scripts/python.exe training/train_vocoder.py --manifest out/manifest_with_feats.jsonl \
-  --out-dir runs/v03_s2 --stage 2 --w-wss 1.0 --w-utmos 1.0
-
-# Stage 3: predictor with latent (voice table frozen)
+# Stage 2: predictor decoder path, resumed from stage 1
 .venv/Scripts/python.exe training/train.py --manifest out/manifest_with_feats.jsonl \
-  --out-dir runs/v03_s3 --stage 3 --resume runs/v03_s1/checkpoints/v03_s1_latest.pt
+  --out-dir runs/v03_s2 --stage 2 --steps 2000 --resume runs/v03_s1/checkpoints/v03_s1_latest.pt
+
+# Stage 3: full vocoder, with speaker similarity + UTMOS
+.venv/Scripts/python.exe training/train_vocoder.py --manifest out/manifest_with_feats.jsonl \
+  --out-dir runs/v03_s3 --stage 3 --w-wss 1.0 --w-utmos 1.0
 
 # Stage 4: end-to-end, nothing frozen
 .venv/Scripts/python.exe training/train_vocoder.py --manifest out/manifest_with_feats.jsonl \
-  --out-dir runs/v03_s4 --stage 4 --init-predictor runs/v03_s3/checkpoints/v03_s3_latest.pt
+  --out-dir runs/v03_s4 --stage 4 --init-predictor runs/v03_s2/checkpoints/v03_s2_latest.pt \
+  --init-ckpt runs/v03_s3/checkpoints/v03_s3_latest.pt
 ```
 
 Perceptual losses (`training/perceptual.py`, lazy and optional):

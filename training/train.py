@@ -42,11 +42,25 @@ def _split(rows: list[dict], val_fraction: float, seed: int) -> tuple[list[dict]
     return train, val
 
 
-def _apply_stage_freezing(model: ChotuV03Predictor, stage: int) -> list[str]:
-    """Stage 1: duration head only. Stage 3: everything but the voice table."""
+def _apply_stage_freezing(
+    model: ChotuV03Predictor, stage: int, stage1_scope: str = "encoder"
+) -> list[str]:
+    """Train only the components assigned to a stage.
+
+    Stage 1: duration path (A1-4: emb, voice table, encoder, dur head).
+    Stage 2: predictor decoder path (A6-10).
+    Stage 3: whole predictor except the voice table (legacy/full).
+    """
+    s1 = ("dur_head", "encoder", "emb.", "voice_table")
+    s2 = ("dec_in", "dec_spk_proj", "dec_film", "decoder", "out_head")
     for name, p in model.named_parameters():
         if stage == 1:
-            p.requires_grad_(name.startswith("dur_head"))
+            if stage1_scope == "head":
+                p.requires_grad_(name.startswith("dur_head"))
+            else:
+                p.requires_grad_(name.startswith(s1))
+        elif stage == 2:
+            p.requires_grad_(name.startswith(s2))
         else:
             p.requires_grad_(not name.startswith("voice_table"))
     return [n for n, p in model.named_parameters() if p.requires_grad]
@@ -153,8 +167,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--steps", type=int, default=1000)
     ap.add_argument("--batch-size", type=int, default=2)
     ap.add_argument("--crop-frames", type=int, default=96)
-    ap.add_argument("--stage", type=int, choices=[1, 3], default=3,
-                    help="1: duration head only; 3: predictor with latent (voice table frozen)")
+    ap.add_argument("--stage", type=int, choices=[1, 2, 3], default=3,
+                    help="1: duration path; 2: predictor decoder path; 3: full predictor (voice table frozen)")
+    ap.add_argument("--stage1-scope", choices=["head", "encoder"], default="encoder",
+                    help="Stage 1: 'encoder' trains emb+encoder+dur_head (default); "
+                         "'head' trains dur_head only (needs a trained encoder)")
     ap.add_argument("--dur-loss", choices=["mse", "l1"], default="mse")
     ap.add_argument("--lr", type=float, default=1e-4)
     ap.add_argument("--weight-decay", type=float, default=0.01)
@@ -189,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
         min_lr_ratio=args.min_lr_ratio,
         max_minutes=args.max_minutes,
         stage=args.stage,
+        stage1_scope=args.stage1_scope,
         dur_loss=args.dur_loss,
         save_every=args.save_every,
         log_every=args.log_every,
@@ -205,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
     train_rows, val_rows = _split(rows, cfg.val_fraction, cfg.seed)
 
     model = ChotuV03Predictor(cfg.model_cfg).to(cfg.device).train()
-    trainable = _apply_stage_freezing(model, cfg.stage)
+    trainable = _apply_stage_freezing(model, cfg.stage, cfg.stage1_scope)
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
     n_total = sum(p.numel() for p in model.parameters())
     print(
