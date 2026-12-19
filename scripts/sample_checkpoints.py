@@ -3,10 +3,10 @@
 
 For each stage it uses the most complete available pair of models:
 
-  s1 (dur head)  : predictor s1 + vocoder s2
-  s2 (vocoder)   : predictor s1 + vocoder s2
-  s3 (predictor) : predictor s3 + vocoder s2
-  s4 (E2E)       : predictor s4 + vocoder s4
+  s1 (duration path)  : predictor s1 + vocoder s3
+  s2 (decoder path)   : predictor s2 + vocoder s3
+  s3 (vocoder)        : predictor s2 + vocoder s3
+  s4 (E2E)            : predictor s4 + vocoder s4
 
 Usage:
     python scripts/sample_checkpoints.py --run-dir runs/short50 --out-dir runs/short50/samples
@@ -81,9 +81,9 @@ def main(argv: list[str] | None = None) -> int:
         "s4": run / "s4" / "checkpoints" / "v03_s4_latest.pt",
     }
     jobs = [
-        ("s1_durhead", "s1", "s2", False),
-        ("s2_vocoder", "s1", "s2", False),
-        ("s3_predictor", "s3", "s2", False),
+        ("s1_duration", "s1", "s3", False),
+        ("s2_decoder", "s2", "s3", False),
+        ("s3_vocoder", "s2", "s3", False),
         ("s4_e2e", "s4", "s4", True),
     ]
     preds: dict[str, ChotuV03Predictor] = {}
