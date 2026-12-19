@@ -50,6 +50,7 @@ def test_generate_captures_kokoro_durations(tmp_path, monkeypatch):
                 self.audio = np.zeros(2400, dtype=np.float32)
                 self.phonemes = "h@l"
                 self.tokens = [_Tok("hello", "h@l", 0.1, 0.4), _Tok(" ", None, None, None)]
+                self.pred_dur = np.array([3, 2, 1, 1])
 
         class _FakePipe:
             def __call__(self, text, voice=None, speed=1.0):
@@ -67,6 +68,7 @@ def test_generate_captures_kokoro_durations(tmp_path, monkeypatch):
         assert durs[0]["phonemes"] == "h@l"
         assert durs[0]["dur"] == 0.3
         assert durs[0]["start"] == 0.1 and durs[0]["end"] == 0.4
+        assert rows[0]["pred_dur"] == [3, 2, 1, 1]
         assert (out / "wavs" / "000001.wav").exists()
     finally:
         sys.path.pop(0)

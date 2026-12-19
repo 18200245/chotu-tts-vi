@@ -76,6 +76,11 @@ def test_durations_to_frames_scales_to_audio():
         # No durations -> uniform split still sums exactly.
         u = _durations_to_frames({}, t80=80, n_ids=5)
         assert int(u.sum()) == 80
+
+        # pred_dur (600-sample frames) is preferred and still reconciles to t80.
+        p = _durations_to_frames({"pred_dur": [4, 4, 8]}, t80=80, n_ids=3)
+        assert int(p.sum()) == 80
+        assert (p >= 1).all()
     finally:
         sys.path.pop(0)
 

@@ -127,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
                     "duration_s": None,
                     "phonemes": None,
                     "durations": None,
+                    "pred_dur": None,
                     "dry_run": True,
                 }
                 mf.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -137,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             audio_parts: list[np.ndarray] = []
             phonemes_all: list[str] = []
             durs_all: list[Any] = []
+            pred_dur_all: list[int] = []
             assert pipe is not None
             for out in pipe(text, voice=voice, speed=args.speed):
                 # kokoro.KPipeline yields objects with .audio and often .phonemes / .tokens
@@ -147,6 +149,10 @@ def main(argv: list[str] | None = None) -> int:
                 ph = getattr(out, "phonemes", None)
                 if ph:
                     phonemes_all.append(str(ph))
+                # Raw per-phoneme durations in 600-sample frames (25 ms).
+                pd = getattr(out, "pred_dur", None)
+                if pd is not None:
+                    pred_dur_all.extend(int(v) for v in pd.reshape(-1).tolist())
                 # Kokoro sets start_ts/end_ts (seconds) per token on the
                 # pipeline Result; that is the duration alignment we want.
                 for t in getattr(out, "tokens", None) or []:
@@ -186,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
                 "duration_s": round(float(len(audio) / args.sample_rate), 6),
                 "phonemes": " ".join(phonemes_all).strip() or None,
                 "durations": durs_all or None,
+                "pred_dur": pred_dur_all or None,
             }
             mf.write(json.dumps(row, ensure_ascii=False) + "\n")
             print(f"[ok] {sample_id} {row['duration_s']:.2f}s {text[:60]}")

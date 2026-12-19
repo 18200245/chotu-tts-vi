@@ -39,9 +39,17 @@ def _read_wav(path: str | Path) -> np.ndarray:
 
 
 def _durations_to_frames(row: dict, t80: int, n_ids: int) -> np.ndarray:
-    """Convert Kokoro durations (seconds) to 80 Hz integer frames summing to t80."""
-    durs = row.get("durations") or []
-    secs = [float(d["dur"]) for d in durs if isinstance(d, dict) and d.get("dur") is not None]
+    """Convert Kokoro durations to 80 Hz integer frames summing to t80.
+
+    Prefers `pred_dur` (raw per-phoneme durations in 600-sample / 25 ms
+    frames, exact model timing) over word-level `durations` (start/end seconds).
+    """
+    pred_dur = row.get("pred_dur") or []
+    if pred_dur:
+        secs = [max(float(v), 1.0) * 0.025 for v in pred_dur]
+    else:
+        durs = row.get("durations") or []
+        secs = [float(d["dur"]) for d in durs if isinstance(d, dict) and d.get("dur") is not None]
     if len(secs) == 0:
         # Uniform split fallback.
         base = np.full(n_ids, t80 // max(n_ids, 1), dtype=np.int64)
