@@ -26,7 +26,7 @@ LOG="$OUT_DIR/all.log"
 run() { echo "=== $(date '+%H:%M:%S') $1" | tee -a "$LOG"; shift; "$@" 2>&1 | tee -a "$LOG"; }
 
 P=(--manifest "$MANIFEST" --batch-size "$BATCH" --lr-schedule cosine --weight-decay 0.01 --log-every 25 --save-every 250)
-V=(--manifest "$MANIFEST" --batch-size "$VOC_BATCH" --lr-schedule cosine --weight-decay 0.01 --log-every 25 --save-every 250 --disc-size small --eval-every 250 --eval-wss --eval-utmos)
+V=(--manifest "$MANIFEST" --batch-size "$VOC_BATCH" --lr-schedule cosine --weight-decay 0.01 --log-every 25 --save-every 250 --disc-size small --eval-every 250 --eval-wss --eval-utmos --w-wss 2.0 --wss-every 4 --w-utmos 1.0 --utmos-every 4)
 
 run "stage 1 (duration path)" "$PY" -u "$ROOT/training/train.py" "${P[@]}" --out-dir "$OUT_DIR/s1" --stage 1 --crop-frames "$CROP" --warmup-steps 50 --steps "$STEPS" --val-every 250
 # --steps is the TOTAL step count, so a resumed stage needs start + STEPS.
