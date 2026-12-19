@@ -17,9 +17,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from models.v03 import ChotuV03Predictor
+from models.v03 import ChotuV03Predictor, ChotuV03Vocoder
 from training.config import TrainConfig, lr_scale
-from training.dataset import build_batch, load_manifest
+from training.dataset import HOP_80HZ, build_batch, build_vocoder_batch, load_manifest
+from training.eval import audio_metrics, duration_eval
 from training.losses import (
     delta_std_loss,
     duration_loss,
@@ -162,6 +163,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-lr-ratio", type=float, default=0.1)
     ap.add_argument("--max-minutes", type=float, default=0.0,
                     help="Stop (and save) after this wall-clock budget; 0 = no limit")
+    ap.add_argument("--eval-vocoder", default=None,
+                    help="Vocoder checkpoint used for audio eval (mel/WSS/UTMOS) in stage 3")
+    ap.add_argument("--eval-wss", action="store_true")
+    ap.add_argument("--eval-utmos", action="store_true")
     ap.add_argument("--save-every", type=int, default=100)
     ap.add_argument("--log-every", type=int, default=10)
     ap.add_argument("--val-every", type=int, default=100)
@@ -237,6 +242,28 @@ def main(argv: list[str] | None = None) -> int:
     log_path = cfg.out_dir / "train_log.jsonl"
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
 
+    eval_voc = None
+    eval_spk_emb = None
+    eval_perceptual = None
+    if args.eval_vocoder:
+        vck = torch.load(args.eval_vocoder, map_location="cpu", weights_only=False)
+        eval_voc = ChotuV03Vocoder(vck.get("vocoder_config") or {}).to(cfg.device).eval()
+        eval_voc.load_state_dict(vck["vocoder_state_dict"])
+        for p in eval_voc.parameters():
+            p.requires_grad_(False)
+        if vck.get("spk_emb_state_dict"):
+            w = vck["spk_emb_state_dict"]["weight"]
+            eval_spk_emb = torch.nn.Embedding(w.shape[0], w.shape[1]).to(cfg.device)
+            eval_spk_emb.load_state_dict(vck["spk_emb_state_dict"])
+            eval_spk_emb.eval()
+        if args.eval_wss or args.eval_utmos:
+            from training.perceptual import PerceptualLosses
+
+            eval_perceptual = PerceptualLosses(
+                device=cfg.device, wss=args.eval_wss, utmos=args.eval_utmos
+            )
+        print(f"[eval] audio metrics via {args.eval_vocoder}", flush=True)
+
     t0 = time.perf_counter()
     for step in range(start_step, cfg.steps):
         scale = lr_scale(step, cfg.steps, cfg.warmup_steps, cfg.min_lr_ratio, cfg.lr_schedule)
@@ -271,8 +298,37 @@ def main(argv: list[str] | None = None) -> int:
         if (step + 1) % cfg.val_every == 0:
             model.eval()
             with torch.inference_mode():
-                vb = build_batch(val_rows, cfg.crop_frames, np.random.default_rng(0))
-                v = _val_metrics(model, vb, cfg)
+                if eval_voc is None:
+                    vb = build_batch(val_rows, cfg.crop_frames, np.random.default_rng(0))
+                    v = _val_metrics(model, vb, cfg)
+                else:
+                    vb = build_vocoder_batch(val_rows, cfg.crop_frames, np.random.default_rng(0))
+                    out = predictor_outputs(model, vb)
+                    t_use = int(vb["f_mask"].sum(dim=1).min().item()) or cfg.crop_frames
+                    t_use = min(max(t_use, 1), cfg.crop_frames)
+                    dec_spk = (
+                        eval_spk_emb(vb["spk"].to(cfg.device))
+                        if eval_spk_emb is not None
+                        else out["dec_spk"]
+                    )
+                    wav = eval_voc(
+                        out["lf0"][:, :t_use],
+                        out["voi"][:, :t_use],
+                        out["mcep"][:, :t_use],
+                        out["bap"][:, :t_use],
+                        out["latent"][:, :t_use],
+                        out["energy"][:, :t_use],
+                        dec_spk,
+                    )
+                    v = duration_eval(model, vb)
+                    v.update(
+                        audio_metrics(
+                            wav,
+                            vb["wav"][:, : t_use * HOP_80HZ].to(cfg.device),
+                            24000,
+                            eval_perceptual,
+                        )
+                    )
             model.train()
             metrics = " ".join(f"{k}={v_:.4f}" for k, v_ in v.items())
             print(f"[val {step + 1:5d}] {metrics}", flush=True)

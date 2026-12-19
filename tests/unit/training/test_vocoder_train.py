@@ -171,10 +171,13 @@ def test_vocoder_stage2_perceptual_losses(tmp_path, monkeypatch):
             "--log-every", "1",
             "--w-wss", "1.0",
             "--w-utmos", "1.0",
+            "--eval-every", "1",
         ]
     )
     rec = json.loads((out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
     assert "wss" in rec and "utmos" in rec
+    eval_rec = json.loads((out / "eval_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert {"mel_sim", "wss_sim", "utmos"} <= set(eval_rec)
     saved = torch.load(out / "checkpoints" / "v03_s2_latest.pt", map_location="cpu", weights_only=False)
     assert "spk_emb_state_dict" in saved
 
@@ -193,6 +196,7 @@ def test_vocoder_stage4_e2e_smoke(tmp_path, monkeypatch):
             "--crop-frames", "8",
             "--save-every", "1",
             "--log-every", "1",
+            "--eval-every", "1",
         ]
     )
     saved = torch.load(out / "checkpoints" / "v03_s4_latest.pt", map_location="cpu", weights_only=False)
@@ -200,3 +204,6 @@ def test_vocoder_stage4_e2e_smoke(tmp_path, monkeypatch):
     assert "predictor_state_dict" in saved
     rec = json.loads((out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
     assert np.isfinite(rec["g"]) and np.isfinite(rec["pred"])
+    eval_rec = json.loads((out / "eval_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert "mel_sim" in eval_rec
+    assert {"dur_mae", "dur_r", "dur_ratio"} <= set(eval_rec)

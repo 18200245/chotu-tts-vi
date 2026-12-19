@@ -199,6 +199,24 @@ def test_stage3_freezes_voice_table_only():
     assert any(n.startswith("dur_head") for n in trainable)
 
 
+def test_mel_similarity_and_audio_metrics():
+    from training.eval import audio_metrics, mel_similarity
+
+    torch.manual_seed(0)
+    wav = torch.randn(1, 2400) * 0.1
+    assert mel_similarity(wav, wav).item() == pytest.approx(1.0, abs=1e-4)
+    assert mel_similarity(wav, torch.randn(1, 2400) * 0.1).item() < 0.99
+
+    class StubPerceptual:
+        def __call__(self, fake, real, sr):
+            return {"wss": torch.tensor(0.2), "utmos": torch.tensor(-3.5)}
+
+    m = audio_metrics(wav, wav, 24000, StubPerceptual())
+    assert m["mel_sim"] == pytest.approx(1.0, abs=1e-4)
+    assert m["wss_sim"] == pytest.approx(0.8)
+    assert m["utmos"] == pytest.approx(3.5)
+
+
 def test_lr_scale_cosine():
     from training.config import lr_scale
 

@@ -37,8 +37,9 @@ from training.discriminators import (
     feature_matching_loss,
     gen_hinge_loss,
 )
+from training.eval import audio_metrics, duration_eval
 from training.perceptual import PerceptualLosses
-from training.train import _loss_from_outputs, predictor_outputs
+from training.train import _loss_from_outputs, _split, predictor_outputs
 
 FS = 24000
 DEC_SPK_DIM = 128
@@ -124,12 +125,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--w-pred", type=float, default=1.0, help="Stage 4: predictor feature/duration loss weight")
     ap.add_argument("--w-wss", type=float, default=0.0, help="Speaker-similarity loss weight (0 = off)")
     ap.add_argument("--w-utmos", type=float, default=0.0, help="UTMOS loss weight (0 = off)")
+    ap.add_argument("--eval-every", type=int, default=100, help="Held-out eval interval (0 = off)")
+    ap.add_argument("--val-fraction", type=float, default=0.05)
+    ap.add_argument("--eval-wss", action="store_true", help="Load WeSpeaker for eval even if not a training loss")
+    ap.add_argument("--eval-utmos", action="store_true", help="Load UTMOS for eval even if not a training loss")
     args = ap.parse_args(argv)
 
     torch.manual_seed(args.seed)
     torch.set_num_threads(2)
     rng = np.random.default_rng(args.seed)
     rows = load_manifest(args.manifest)
+    train_rows, val_rows = _split(rows, args.val_fraction, args.seed)
     out_dir = Path(args.out_dir)
     ckpt_dir = out_dir / "checkpoints"
     log_path = out_dir / "train_log.jsonl"
@@ -204,12 +210,15 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     perceptual = None
-    if args.w_wss > 0 or args.w_utmos > 0:
+    if args.w_wss > 0 or args.w_utmos > 0 or args.eval_wss or args.eval_utmos:
         perceptual = PerceptualLosses(
-            device=args.device, wss=args.w_wss > 0, utmos=args.w_utmos > 0
+            device=args.device,
+            wss=args.w_wss > 0 or args.eval_wss,
+            utmos=args.w_utmos > 0 or args.eval_utmos,
         )
         print(
-            f"[perceptual] wss={args.w_wss > 0} utmos={args.w_utmos > 0}",
+            f"[perceptual] wss={args.w_wss > 0 or args.eval_wss} "
+            f"utmos={args.w_utmos > 0 or args.eval_utmos}",
             flush=True,
         )
 
@@ -228,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
             group["lr"] = args.lr_g * scale
         for group in opt_d.param_groups:
             group["lr"] = args.lr_d * scale
-        batch_rows = [rows[int(rng.integers(0, len(rows)))] for _ in range(args.batch_size)]
+        batch_rows = [train_rows[int(rng.integers(0, len(train_rows)))] for _ in range(args.batch_size)]
         b = build_vocoder_batch(batch_rows, args.crop_frames, rng)
         wav_gt = b["wav"].to(args.device)
         fm = b["f_mask"].to(args.device)
@@ -319,6 +328,55 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"[step {step + 1:5d}] g={rec['g']:.4f} d={rec['d']:.4f} adv={rec['adv']:.4f} "
                 f"fm={rec['fm']:.4f} mel={rec['mel']:.4f} spec={rec['spec']:.4f} {extra}",
+                flush=True,
+            )
+
+        if args.eval_every and (step + 1) % args.eval_every == 0:
+            voc.eval()
+            if predictor is not None:
+                predictor.eval()
+            with torch.inference_mode():
+                eb = build_vocoder_batch(val_rows, args.crop_frames, np.random.default_rng(1234))
+                wav_gt_e = eb["wav"].to(args.device)
+                fm_e = eb["f_mask"].to(args.device)
+                t_e = int(fm_e.sum(dim=1).min().item()) or args.crop_frames
+                t_e = min(max(t_e, 1), args.crop_frames)
+                wav_gt_e = wav_gt_e[:, : t_e * HOP_80HZ]
+                if args.stage == 2:
+                    dec_spk_e = spk_emb(eb["spk"].to(args.device))
+                    lat_e = torch.zeros(len(eb["spk"]), t_e, 32, device=args.device)
+                    wav_fake_e = voc(
+                        eb["lf0"].to(args.device)[:, :t_e],
+                        eb["voi"].to(args.device)[:, :t_e],
+                        eb["mcep"].to(args.device)[:, :t_e],
+                        eb["bap"].to(args.device)[:, :t_e],
+                        lat_e,
+                        eb["energy"].to(args.device)[:, :t_e],
+                        dec_spk_e,
+                    )
+                else:
+                    out_e = predictor_outputs(predictor, eb)
+                    wav_fake_e = voc(
+                        out_e["lf0"][:, :t_e],
+                        out_e["voi"][:, :t_e],
+                        out_e["mcep"][:, :t_e],
+                        out_e["bap"][:, :t_e],
+                        out_e["latent"][:, :t_e],
+                        out_e["energy"][:, :t_e],
+                        out_e["dec_spk"],
+                    )
+                metrics = audio_metrics(wav_fake_e, wav_gt_e, FS, perceptual)
+                if args.stage == 4:
+                    metrics.update(duration_eval(predictor, eb))
+            voc.train()
+            if predictor is not None:
+                predictor.train()
+            rec_e = {"step": step + 1, "stage": args.stage,
+                     **{k: round(v, 4) for k, v in metrics.items()}}
+            with (out_dir / "eval_log.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec_e) + "\n")
+            print(
+                f"[eval {step + 1:5d}] " + " ".join(f"{k}={v:.4f}" for k, v in metrics.items()),
                 flush=True,
             )
 
