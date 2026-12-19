@@ -185,7 +185,7 @@ def test_vocoder_stage3_perceptual_losses(tmp_path, monkeypatch):
     eval_rec = json.loads((out / "eval_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
     assert {"mel_sim", "wss_sim", "utmos"} <= set(eval_rec)
     saved = torch.load(out / "checkpoints" / "v03_s3_latest.pt", map_location="cpu", weights_only=False)
-    assert "spk_emb_state_dict" in saved
+    assert "predictor_state_dict" in saved
 
 
 def test_perceptual_loss_every_n_steps(tmp_path, monkeypatch):
@@ -214,7 +214,7 @@ def test_perceptual_loss_every_n_steps(tmp_path, monkeypatch):
     assert "utmos" in recs[1] and "wss" in recs[1]          # step 2: applied
 
 
-def test_stage4_voice_table_init_and_lr_mult(tmp_path, monkeypatch):
+def test_stage3_voice_table_init(tmp_path, monkeypatch):
     manifest = _make_manifest(tmp_path, 1)
     out = tmp_path / "run"
     from models.v03 import ChotuV03Vocoder
@@ -237,7 +237,7 @@ def test_stage4_voice_table_init_and_lr_mult(tmp_path, monkeypatch):
         [
             "--manifest", str(manifest),
             "--out-dir", str(out),
-            "--stage", "4",
+            "--stage", "3",
             "--steps", "1",
             "--batch-size", "1",
             "--crop-frames", "8",
@@ -251,14 +251,14 @@ def test_stage4_voice_table_init_and_lr_mult(tmp_path, monkeypatch):
             "--init-ckpt", str(init_ck),
         ]
     )
-    saved = torch.load(out / "checkpoints" / "v03_s4_latest.pt", map_location="cpu", weights_only=False)
+    saved = torch.load(out / "checkpoints" / "v03_s3_latest.pt", map_location="cpu", weights_only=False)
     vt = saved["predictor_state_dict"]["voice_table"]
     enc_dim = 96
     # lr=0, so the initialized values survive the one optimizer step.
     assert torch.allclose(vt[:8, enc_dim:], torch.ones(8, 128))  # dec half initialized
 
 
-def test_stage4_vocoder_lr_multiplier(tmp_path, monkeypatch):
+def test_stage3_vocoder_lr_multiplier(tmp_path, monkeypatch):
     manifest = _make_manifest(tmp_path, 1)
     out = tmp_path / "run"
     monkeypatch.setattr(tv_mod, "CombinedDiscriminators", _tiny_disc)
@@ -266,7 +266,7 @@ def test_stage4_vocoder_lr_multiplier(tmp_path, monkeypatch):
         [
             "--manifest", str(manifest),
             "--out-dir", str(out),
-            "--stage", "4",
+            "--stage", "3",
             "--steps", "1",
             "--batch-size", "1",
             "--crop-frames", "8",
@@ -277,13 +277,13 @@ def test_stage4_vocoder_lr_multiplier(tmp_path, monkeypatch):
             "--lr-voc-mult", "0.25",
         ]
     )
-    saved = torch.load(out / "checkpoints" / "v03_s4_latest.pt", map_location="cpu", weights_only=False)
+    saved = torch.load(out / "checkpoints" / "v03_s3_latest.pt", map_location="cpu", weights_only=False)
     groups = saved["opt_g_state_dict"]["param_groups"]
     assert len(groups) == 2
     assert groups[0]["lr"] == pytest.approx(4 * groups[1]["lr"])
 
 
-def test_stage4_no_init_voice_table(tmp_path, monkeypatch):
+def test_stage3_no_init_voice_table(tmp_path, monkeypatch):
     manifest = _make_manifest(tmp_path, 1)
     out = tmp_path / "run"
     from models.v03 import ChotuV03Vocoder
@@ -302,7 +302,7 @@ def test_stage4_no_init_voice_table(tmp_path, monkeypatch):
         [
             "--manifest", str(manifest),
             "--out-dir", str(out),
-            "--stage", "4",
+            "--stage", "3",
             "--steps", "1",
             "--batch-size", "1",
             "--crop-frames", "8",
@@ -313,12 +313,12 @@ def test_stage4_no_init_voice_table(tmp_path, monkeypatch):
             "--init-ckpt", str(init_ck),
         ]
     )
-    saved = torch.load(out / "checkpoints" / "v03_s4_latest.pt", map_location="cpu", weights_only=False)
+    saved = torch.load(out / "checkpoints" / "v03_s3_latest.pt", map_location="cpu", weights_only=False)
     vt = saved["predictor_state_dict"]["voice_table"]
     assert not torch.allclose(vt[:8, 96:], torch.ones(8, 128))
 
 
-def test_vocoder_stage4_e2e_smoke(tmp_path, monkeypatch):
+def test_vocoder_stage3_e2e_smoke(tmp_path, monkeypatch):
     manifest = _make_manifest(tmp_path, 1)
     out = tmp_path / "run"
     monkeypatch.setattr(tv_mod, "CombinedDiscriminators", _tiny_disc)
@@ -326,7 +326,7 @@ def test_vocoder_stage4_e2e_smoke(tmp_path, monkeypatch):
         [
             "--manifest", str(manifest),
             "--out-dir", str(out),
-            "--stage", "4",
+            "--stage", "3",
             "--steps", "1",
             "--batch-size", "1",
             "--crop-frames", "8",
@@ -335,11 +335,12 @@ def test_vocoder_stage4_e2e_smoke(tmp_path, monkeypatch):
             "--eval-every", "1",
         ]
     )
-    saved = torch.load(out / "checkpoints" / "v03_s4_latest.pt", map_location="cpu", weights_only=False)
-    assert saved["stage"] == 4
+    saved = torch.load(out / "checkpoints" / "v03_s3_latest.pt", map_location="cpu", weights_only=False)
+    assert saved["stage"] == 3
     assert "predictor_state_dict" in saved
     rec = json.loads((out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
     assert np.isfinite(rec["g"]) and np.isfinite(rec["pred"])
     eval_rec = json.loads((out / "eval_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
     assert "mel_sim" in eval_rec
     assert {"dur_mae", "dur_r", "dur_ratio"} <= set(eval_rec)
+

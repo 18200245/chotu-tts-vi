@@ -5,8 +5,7 @@ For each stage it uses the most complete available pair of models:
 
   s1 (duration path)  : predictor s1 + vocoder s3
   s2 (decoder path)   : predictor s2 + vocoder s3
-  s3 (vocoder)        : predictor s2 + vocoder s3
-  s4 (E2E)            : predictor s4 + vocoder s4
+  s3 (E2E)            : predictor s3 + vocoder s3
 
 Usage:
     python scripts/sample_checkpoints.py --run-dir runs/short50 --out-dir runs/short50/samples
@@ -58,7 +57,7 @@ def _synth(pred, voc, spk_emb, use_voice_table: bool, vocab: Path, text: str, vo
         enc, log_dur = pred.encode_phonemes(ids, spk)
         durs = torch.round(torch.exp(log_dur)).clamp(min=1).long()[0]
         exp_enc, pos = pred.build_expansion_single(enc, durs)
-        dec_spk = pred.get_dec_spk(spk) if use_voice_table else spk_emb(spk)
+        dec_spk = pred.get_dec_spk(spk) if use_voice_table or spk_emb is None else spk_emb(spk)
         lf0, voi, mcep, bap, lat, energy = pred.decode_frames_voice(exp_enc, pos, dec_spk)
         return voc(lf0, voi, mcep, bap, lat, energy, dec_spk)[0]
 
@@ -80,13 +79,11 @@ def main(argv: list[str] | None = None) -> int:
         "s1": run / "s1" / "checkpoints" / "v03_s1_latest.pt",
         "s2": run / "s2" / "checkpoints" / "v03_s2_latest.pt",
         "s3": run / "s3" / "checkpoints" / "v03_s3_latest.pt",
-        "s4": run / "s4" / "checkpoints" / "v03_s4_latest.pt",
     }
     jobs = [
         ("s1_duration", "s1", "s3", False),
         ("s2_decoder", "s2", "s3", False),
-        ("s3_vocoder", "s2", "s3", False),
-        ("s4_e2e", "s4", "s4", True),
+        ("s3_e2e", "s3", "s3", True),
     ]
     preds: dict[str, ChotuV03Predictor] = {}
     vocs: dict[str, tuple] = {}

@@ -31,8 +31,7 @@ Each `feat_path` is an `.npz` produced by `data/extract_features.py`:
 |---|---|---|---|
 | 1 | `training/train.py --stage 1` | duration path: `emb`, `voice_table`, `encoder`, `dur_head` | decoder path |
 | 2 | `training/train.py --stage 2` | predictor decoder path: `dec_in`, `dec_spk_proj`, `dec_film`, `decoder`, `out_head` | `emb`, `encoder`, `dur_head`, `voice_table` |
-| 3 | `training/train_vocoder.py --stage 3` | full vocoder (+ speaker table) | predictor not used |
-| 4 | `training/train_vocoder.py --stage 4` | predictor + vocoder end-to-end | nothing |
+| 3 | `training/train_vocoder.py --stage 3` | predictor + vocoder end-to-end | nothing |
 
 ```bash
 # Stage 1: duration path, validation reports MAE / Pearson r / total ratio vs GT
@@ -43,14 +42,11 @@ Each `feat_path` is an `.npz` produced by `data/extract_features.py`:
 .venv/Scripts/python.exe training/train.py --manifest out/manifest_with_feats.jsonl \
   --out-dir runs/v03_s2 --stage 2 --steps 2000 --resume runs/v03_s1/checkpoints/v03_s1_latest.pt
 
-# Stage 3: full vocoder, with speaker similarity + UTMOS
+# Stage 3: end-to-end with WSS + UTMOS
 .venv/Scripts/python.exe training/train_vocoder.py --manifest out/manifest_with_feats.jsonl \
-  --out-dir runs/v03_s3 --stage 3 --w-wss 1.0 --w-utmos 1.0
-
-# Stage 4: end-to-end, nothing frozen
-.venv/Scripts/python.exe training/train_vocoder.py --manifest out/manifest_with_feats.jsonl \
-  --out-dir runs/v03_s4 --stage 4 --init-predictor runs/v03_s2/checkpoints/v03_s2_latest.pt \
-  --init-ckpt runs/v03_s3/checkpoints/v03_s3_latest.pt
+  --out-dir runs/v03_s3 --stage 3 \
+  --init-predictor runs/v03_s2/checkpoints/v03_s2_latest.pt \
+  --w-wss 2.0 --wss-every 4 --w-utmos 1.0 --utmos-every 4 --eval-wss --eval-utmos
 ```
 
 Perceptual losses (`training/perceptual.py`, lazy and optional):
@@ -65,9 +61,8 @@ Records go to `<out-dir>/eval_log.jsonl`:
 | Stage | Metrics |
 |---|---|
 | 1 | duration `mae` / Pearson `r` / total `ratio` vs GT alignment |
-| 2 | `mel_sim` vs GT; `wss_sim` and `utmos` with `--eval-wss` / `--eval-utmos` |
-| 3 | loss terms + duration metrics; with `--eval-vocoder <ckpt>` also `mel_sim`, `wss_sim`, `utmos` on synthesized audio |
-| 4 | `mel_sim`, `wss_sim`, `utmos` + duration metrics |
+| 2 | loss terms + duration metrics; with `--eval-vocoder <ckpt>` also `mel_sim`, `wss_sim`, `utmos` on synthesized audio |
+| 3 | `mel_sim`, `wss_sim`, `utmos` + duration metrics |
 
 `wss_sim = 1 - WSS loss` (1 = same speaker), `utmos` is the predicted MOS.
 

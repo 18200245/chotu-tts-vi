@@ -13,9 +13,8 @@ End-to-end GPU walkthrough:
 3. Dataset: Kokoro TTS with **4 voices** (2 female: `af_heart`, `af_bella`; 2 male: `am_adam`, `am_michael`) -> manifest -> 80 Hz features
 4. Stage 1: duration path
 5. Stage 2: decoder path
-6. Stage 3: full vocoder (WSS + UTMOS)
-7. Stage 4: end-to-end
-8. Listen to samples from each checkpoint
+6. Stage 3: end-to-end (predictor + vocoder, WSS + UTMOS)
+7. Listen to samples from each checkpoint
 
 ## Requirements
 
