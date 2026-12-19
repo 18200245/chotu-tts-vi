@@ -2,7 +2,7 @@
 
 v0.3 note: durations were extracted from Kokoro model outputs. This script reads
 metadata.jsonl (with `durations`/`phonemes` when present) and writes a cleaned
-alignment.jsonl for downstream feature extraction.
+alignment.jsonl for inspection.
 
 Usage:
   python data/align_kokoro_durations.py --meta out/metadata.jsonl --out out/alignment.jsonl

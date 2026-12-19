@@ -113,7 +113,12 @@ def _build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--backend", choices=["auto", "onnx", "pt"], default="auto")
         sp.add_argument("--onnx-model", choices=sorted(ONNX_FILES), default="int8_mm", help="ONNX build to use")
         sp.add_argument("--out", default=None, help="Output WAV path. If omitted, plays audio.")
-        sp.add_argument("--device", default="cpu", help="Device for torch backend (cpu/cuda)")
+        sp.add_argument(
+            "--device",
+            choices=["auto", "cpu", "cuda", "mps"],
+            default="auto",
+            help="Device for torch backend (auto/cpu/cuda/mps; auto picks cuda, then mps, else cpu)",
+        )
         sp.add_argument(
             "--log",
             choices=LOG_MODES,
@@ -132,23 +137,46 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _pick_backend(name: str) -> str:
+def _pick_backend(name: str, device: str = "auto") -> str:
     if name != "auto":
         return name
-    # Prefer ONNX: PT backend is not implemented yet.
+    # Auto: the PyTorch backend is the only one that can use CUDA/MPS, so prefer
+    # it when a GPU is requested/available. Otherwise prefer ONNX, then fall back to PT.
+    if _resolve_device(device) in ("cuda", "mps"):
+        return "pt"
     try:
         import onnxruntime  # noqa: F401
 
         return "onnx"
     except Exception:
+        pass
+    try:
+        import torch  # noqa: F401
+
+        return "pt"
+    except Exception:
         raise RuntimeError(
-            "ONNX backend unavailable. Install with `pip install chotu-tts[onnx]` "
-            "(the PyTorch backend is not implemented yet)."
+            "No inference backend available. Install `chotu-tts[onnx]` or `chotu-tts[torch]`."
         )
 
 
+def _resolve_device(name: str) -> str:
+    if name != "auto":
+        return name
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return "cuda"
+        if torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        pass
+    return "cpu"
+
+
 def _load_backend(args: argparse.Namespace):
-    backend = _pick_backend(args.backend)
+    backend = _pick_backend(args.backend, args.device)
     vocab_path = get_vocab_path()
     if backend == "onnx":
         from inference.onnx import OnnxBackend
@@ -159,7 +187,8 @@ def _load_backend(args: argparse.Namespace):
         from inference.torch import TorchBackend
 
         model_path = get_pt_model_path()
-        return backend, TorchBackend(model_path=str(model_path), device=args.device, sample_rate=SAMPLE_RATE)
+        device = _resolve_device(args.device)
+        return backend, TorchBackend(model_path=str(model_path), device=device, sample_rate=SAMPLE_RATE)
     raise ValueError(f"Unknown backend: {backend}")
 
 

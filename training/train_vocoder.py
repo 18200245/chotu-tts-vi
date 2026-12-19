@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", default=None)
     ap.add_argument("--init-ckpt", default=None, help="Optional .pt with vocoder_state_dict to initialize")
-    ap.add_argument("--init-predictor", default=None, help="Stage 4: predictor checkpoint (e.g. stage 3 output)")
+    ap.add_argument("--init-predictor", default=None, help="Stage 4: predictor checkpoint (e.g. runs/v03_s2/checkpoints/v03_s2_latest.pt)")
     ap.add_argument("--disc-size", choices=["full", "small"], default="full",
                     help="small = low-memory discriminator config for CPU boxes")
     ap.add_argument("--w-adv", type=float, default=1.0)

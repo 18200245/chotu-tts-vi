@@ -67,7 +67,7 @@ def _apply_stage_freezing(
 
 
 def predictor_outputs(model: ChotuV03Predictor, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-    """Run the predictor up to frame-level acoustic outputs (shared by stages 3/4)."""
+    """Run the predictor up to frame-level acoustic outputs (shared by the predictor and end-to-end stages)."""
     enc, log_dur = model.encode_phonemes(
         batch["ids"], batch["spk"], p_mask=batch["p_mask"]
     )
@@ -170,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--stage", type=int, choices=[1, 2, 3], default=3,
                     help="1: duration path; 2: predictor decoder path; 3: full predictor (voice table frozen)")
     ap.add_argument("--stage1-scope", choices=["head", "encoder"], default="encoder",
-                    help="Stage 1: 'encoder' trains emb+encoder+dur_head (default); "
+                    help="Stage 1: 'encoder' trains emb+voice_table+encoder+dur_head (default); "
                          "'head' trains dur_head only (needs a trained encoder)")
     ap.add_argument("--dur-loss", choices=["mse", "l1"], default="mse")
     ap.add_argument("--lr", type=float, default=1e-4)

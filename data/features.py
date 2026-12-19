@@ -1,7 +1,7 @@
 """80 Hz acoustic feature extraction for Chotu-TTS v0.3 (repo-only).
 
 Ported from the v0.3.4 data-prep DSP:
-  - 24 kHz mono, n_fft=1024, hop=300 (80 Hz frames), sqrt-Tukey COLA window
+  - 24 kHz mono, n_fft=1024, hop=300 (80 Hz frames), sqrt raised-cosine analysis window
   - F0-adaptive power smoothing -> 48-band mel-cepstrum (mcep)
   - 5-band aperiodicity (bap)
   - autocorrelation F0 + voicing, interpolated log-F0
@@ -29,7 +29,7 @@ def _hz_to_mel(f_hz: np.ndarray) -> np.ndarray:
 
 
 def make_cola_sqrt_window(win_len: int = N_FFT, hop: int = HOP_80HZ) -> np.ndarray:
-    """Square-root raised-cosine Tukey window whose square sums to 1.0 at hop."""
+    """Square-root raised-cosine window (taper length win_len - hop at each end)."""
     ov = win_len - hop
     w = np.ones(win_len, dtype=np.float64)
     n = np.arange(ov, dtype=np.float64)
