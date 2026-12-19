@@ -188,7 +188,7 @@ def test_vocoder_stage3_perceptual_losses(tmp_path, monkeypatch):
     assert "spk_emb_state_dict" in saved
 
 
-def test_utmos_loss_every_n_steps(tmp_path, monkeypatch):
+def test_perceptual_loss_every_n_steps(tmp_path, monkeypatch):
     manifest = _make_manifest(tmp_path, 1)
     out = tmp_path / "run"
     monkeypatch.setattr(tv_mod, "CombinedDiscriminators", _tiny_disc)
@@ -204,12 +204,14 @@ def test_utmos_loss_every_n_steps(tmp_path, monkeypatch):
             "--log-every", "1",
             "--w-utmos", "1.0",
             "--utmos-every", "2",
+            "--w-wss", "1.0",
+            "--wss-every", "2",
             "--eval-every", "0",
         ]
     )
     recs = [json.loads(x) for x in (out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()]
-    assert "utmos" not in recs[0]  # step 1: skipped
-    assert "utmos" in recs[1]      # step 2: applied
+    assert "utmos" not in recs[0] and "wss" not in recs[0]  # step 1: skipped
+    assert "utmos" in recs[1] and "wss" in recs[1]          # step 2: applied
 
 
 def test_vocoder_stage4_e2e_smoke(tmp_path, monkeypatch):

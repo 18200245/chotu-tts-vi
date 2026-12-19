@@ -124,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--w-spec", type=float, default=1.0)
     ap.add_argument("--w-pred", type=float, default=1.0, help="Stage 4: predictor feature/duration loss weight")
     ap.add_argument("--w-wss", type=float, default=0.0, help="Speaker-similarity loss weight (0 = off)")
+    ap.add_argument("--wss-every", type=int, default=1,
+                    help="Apply the WSS loss every N steps (1 = every step)")
     ap.add_argument("--w-utmos", type=float, default=0.0, help="UTMOS loss weight (0 = off)")
     ap.add_argument("--utmos-every", type=int, default=1,
                     help="Apply the UTMOS loss every N steps (1 = every step)")
@@ -297,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
             g_loss = g_loss + args.w_pred * p_loss
             parts["pred"] = float(p_loss.detach())
         if perceptual is not None:
-            use_wss = args.w_wss > 0
+            use_wss = args.w_wss > 0 and (step + 1) % max(args.wss_every, 1) == 0
             use_utmos = args.w_utmos > 0 and (step + 1) % max(args.utmos_every, 1) == 0
             if use_wss or use_utmos:
                 perc = perceptual(
