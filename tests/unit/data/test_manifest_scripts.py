@@ -72,6 +72,30 @@ def test_generate_captures_kokoro_durations(tmp_path, monkeypatch):
         sys.path.pop(0)
 
 
+def test_generate_chunked_offset_append(tmp_path):
+    sys.path.insert(0, str(DATA))
+    try:
+        import generate_kokoro_dataset as gen
+
+        csv = tmp_path / "t.csv"
+        csv.write_text("text\na\nb\nc\n", encoding="utf-8")
+        out = tmp_path / "out"
+        gen.main(["--input", str(csv), "--out-dir", str(out), "--dry-run", "--limit", "2"])
+        gen.main([
+            "--input", str(csv), "--out-dir", str(out), "--dry-run",
+            "--offset", "2", "--limit", "2", "--append",
+        ])
+        rows = [
+            json.loads(line)
+            for line in (out / "metadata.jsonl").read_text(encoding="utf-8").splitlines()
+            if line
+        ]
+        assert [r["id"] for r in rows] == ["000001", "000002", "000003"]
+        assert [r["text"] for r in rows] == ["a", "b", "c"]
+    finally:
+        sys.path.pop(0)
+
+
 def test_pipeline_dry_run(tmp_path):
     out = tmp_path / "out"
     r = subprocess.run(

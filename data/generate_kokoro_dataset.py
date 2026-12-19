@@ -77,6 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--sample-rate", type=int, default=24000)
     ap.add_argument("--limit", type=int, default=0, help="Optional limit for smoke tests (0 = all)")
+    ap.add_argument("--offset", type=int, default=0, help="Skip the first N texts (chunked runs)")
+    ap.add_argument("--append", action="store_true",
+                    help="Append to metadata.jsonl instead of overwriting (chunked runs)")
     ap.add_argument("--dry-run", action="store_true", help="Write metadata only (no Kokoro/audio). Useful for testing pipeline.")
     args = ap.parse_args(argv)
 
@@ -87,6 +90,8 @@ def main(argv: list[str] | None = None) -> int:
     wav_dir.mkdir(parents=True, exist_ok=True)
 
     texts = read_text_csv(in_path)
+    if args.offset:
+        texts = texts[args.offset :]
     if args.limit and args.limit > 0:
         texts = texts[: args.limit]
     if not texts:
@@ -101,9 +106,9 @@ def main(argv: list[str] | None = None) -> int:
         pipe = _load_kokoro(args.voice, lang_code=args.lang_code)
 
     meta_path = out_dir / "metadata.jsonl"
-    with meta_path.open("w", encoding="utf-8") as mf:
+    with meta_path.open("a" if args.append else "w", encoding="utf-8") as mf:
         for i, text in enumerate(texts, start=1):
-            sample_id = f"{i:06d}"
+            sample_id = f"{args.offset + i:06d}"
 
             if args.dry_run:
                 row = {
