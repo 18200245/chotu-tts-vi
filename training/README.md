@@ -57,6 +57,19 @@ Perceptual losses (`training/perceptual.py`, lazy and optional):
   from WeSpeaker (Apache-2.0), checkpoint `Wespeaker/wespeaker-voxceleb-resnet34-LM`.
 - **UTMOS** = `-mean(MOS(fake))` from `tarepan/SpeechMOS` (`utmos22_strong`).
 
+## Held-out eval
+
+Records go to `<out-dir>/eval_log.jsonl`:
+
+| Stage | Metrics |
+|---|---|
+| 1 | duration `mae` / Pearson `r` / total `ratio` vs GT alignment |
+| 2 | `mel_sim` vs GT; `wss_sim` and `utmos` with `--eval-wss` / `--eval-utmos` |
+| 3 | loss terms + duration metrics; with `--eval-vocoder <ckpt>` also `mel_sim`, `wss_sim`, `utmos` on synthesized audio |
+| 4 | `mel_sim`, `wss_sim`, `utmos` + duration metrics |
+
+`wss_sim = 1 - WSS loss` (1 = same speaker), `utmos` is the predicted MOS.
+
 ## Run
 
 ```bash
