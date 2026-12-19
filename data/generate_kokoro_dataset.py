@@ -73,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--input", required=True, help="Path to text.csv (text-only)")
     ap.add_argument("--out-dir", required=True, help="Output directory")
     ap.add_argument("--voice", default="af_heart", help="Kokoro voice name")
+    ap.add_argument("--voices", default=None,
+                    help="Comma-separated voices; cycles per sample (overrides --voice)")
     ap.add_argument("--lang-code", default="a", help="Kokoro lang code (default: a)")
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--sample-rate", type=int, default=24000)
@@ -97,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     if not texts:
         raise SystemExit(f"No texts found in {in_path}")
 
+    voices = [v.strip() for v in (args.voices or "").split(",") if v.strip()]
+
     dst = out_dir / "text.csv"
     if in_path.resolve() != dst.resolve():
         shutil.copy2(in_path, dst)
@@ -109,12 +113,13 @@ def main(argv: list[str] | None = None) -> int:
     with meta_path.open("a" if args.append else "w", encoding="utf-8") as mf:
         for i, text in enumerate(texts, start=1):
             sample_id = f"{args.offset + i:06d}"
+            voice = voices[(i - 1) % len(voices)] if voices else args.voice
 
             if args.dry_run:
                 row = {
                     "id": sample_id,
                     "text": text,
-                    "voice": args.voice,
+                    "voice": voice,
                     "lang_code": args.lang_code,
                     "speed": args.speed,
                     "wav": None,
@@ -133,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             phonemes_all: list[str] = []
             durs_all: list[Any] = []
             assert pipe is not None
-            for out in pipe(text, voice=args.voice, speed=args.speed):
+            for out in pipe(text, voice=voice, speed=args.speed):
                 # kokoro.KPipeline yields objects with .audio and often .phonemes / .tokens
                 audio = getattr(out, "audio", None)
                 if audio is not None:
@@ -173,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
             row = {
                 "id": sample_id,
                 "text": text,
-                "voice": args.voice,
+                "voice": voice,
                 "lang_code": args.lang_code,
                 "speed": args.speed,
                 "wav": str(wav_path.relative_to(out_dir)).replace("\\", "/"),

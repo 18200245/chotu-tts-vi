@@ -96,14 +96,38 @@ def test_generate_chunked_offset_append(tmp_path):
         sys.path.pop(0)
 
 
+def test_generate_voices_cycle(tmp_path):
+    sys.path.insert(0, str(DATA))
+    try:
+        import generate_kokoro_dataset as gen
+
+        csv = tmp_path / "t.csv"
+        csv.write_text("text\na\nb\nc\n", encoding="utf-8")
+        out = tmp_path / "out"
+        gen.main([
+            "--input", str(csv), "--out-dir", str(out), "--dry-run",
+            "--voices", "af_heart,am_adam",
+        ])
+        rows = [
+            json.loads(line)
+            for line in (out / "metadata.jsonl").read_text(encoding="utf-8").splitlines()
+            if line
+        ]
+        assert [r["voice"] for r in rows] == ["af_heart", "am_adam", "af_heart"]
+    finally:
+        sys.path.pop(0)
+
+
 def test_pipeline_dry_run(tmp_path):
     out = tmp_path / "out"
+    csv = tmp_path / "text.csv"
+    csv.write_text("text\nHello world.\nAnother line.\n", encoding="utf-8")
     r = subprocess.run(
         [
             sys.executable,
             str(DATA / "run_pipeline.py"),
             "--input",
-            str(DATA / "text.example.csv"),
+            str(csv),
             "--out-dir",
             str(out),
             "--dry-run",
@@ -116,7 +140,7 @@ def test_pipeline_dry_run(tmp_path):
     assert (out / "alignment.jsonl").exists()
     assert (out / "manifest.jsonl").exists()
     rows = [json.loads(line) for line in (out / "manifest.jsonl").read_text(encoding="utf-8").splitlines() if line]
-    assert len(rows) == 5
+    assert len(rows) == 2
     assert rows[0]["text"]
     # Dry-run produces no audio, so the manifest must not point at fake wavs.
     assert rows[0]["audio_path"] is None

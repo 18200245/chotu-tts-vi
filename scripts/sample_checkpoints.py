@@ -51,8 +51,8 @@ def _load_vocoder(path: Path):
     return voc.eval(), spk_emb
 
 
-def _synth(pred, voc, spk_emb, use_voice_table: bool, vocab: Path) -> torch.Tensor:
-    ids = torch.tensor(text_to_phoneme_ids(TEXT, vocab, VOICE), dtype=torch.long)[None]
+def _synth(pred, voc, spk_emb, use_voice_table: bool, vocab: Path, text: str, voice: str) -> torch.Tensor:
+    ids = torch.tensor(text_to_phoneme_ids(text, vocab, voice), dtype=torch.long)[None]
     spk = torch.zeros(1, dtype=torch.long)
     with torch.inference_mode():
         enc, log_dur = pred.encode_phonemes(ids, spk)
@@ -67,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-dir", required=True)
     ap.add_argument("--out-dir", default=None)
+    ap.add_argument("--text", default=TEXT)
+    ap.add_argument("--voice", default=VOICE)
     args = ap.parse_args(argv)
 
     run = Path(args.run_dir)
@@ -97,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         if v not in vocs:
             vocs[v] = _load_vocoder(ck[v])
         voc, spk_emb = vocs[v]
-        wav = _synth(preds[p], voc, spk_emb, use_vt, vocab)
+        wav = _synth(preds[p], voc, spk_emb, use_vt, vocab, args.text, args.voice)
         path = out / f"{name}.wav"
         sf.write(str(path), wav.numpy(), 24000)
         print(f"[ok] {name}: {len(wav) / 24000:.2f}s -> {path}")
