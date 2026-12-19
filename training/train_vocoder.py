@@ -196,6 +196,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[resume] optimizer state skipped: {e}", flush=True)
         start_step = int(ck.get("step", 0))
         print(f"[resume] {args.resume} @ step {start_step}", flush=True)
+        if start_step >= args.steps:
+            print(
+                f"[resume] checkpoint is at step {start_step} >= --steps {args.steps}; "
+                "nothing to train. --steps is the TOTAL step count, not additional.",
+                flush=True,
+            )
 
     perceptual = None
     if args.w_wss > 0 or args.w_utmos > 0:
