@@ -115,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--resume", default=None)
     ap.add_argument("--init-ckpt", default=None, help="Optional .pt with vocoder_state_dict to initialize")
     ap.add_argument("--init-predictor", default=None, help="Stage 4: predictor checkpoint (e.g. stage 3 output)")
+    ap.add_argument("--disc-size", choices=["full", "small"], default="full",
+                    help="small = low-memory discriminator config for CPU boxes")
     ap.add_argument("--w-adv", type=float, default=1.0)
     ap.add_argument("--w-fm", type=float, default=1.0)
     ap.add_argument("--w-mel", type=float, default=2.0)
@@ -135,7 +137,15 @@ def main(argv: list[str] | None = None) -> int:
 
     num_speakers = max(int(r.get("spk_id", 0)) for r in rows) + 1
     voc = ChotuV03Vocoder().to(args.device).train()
-    disc = CombinedDiscriminators().to(args.device).train()
+    if args.disc_size == "small":
+        disc = CombinedDiscriminators(
+            periods=(2, 3),
+            mpd_channels=(8, 16),
+            resolutions=((512, 128, 256),),
+            mrd_channels=(8, 16),
+        ).to(args.device).train()
+    else:
+        disc = CombinedDiscriminators().to(args.device).train()
 
     spk_emb = None
     predictor = None
