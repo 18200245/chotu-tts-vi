@@ -181,7 +181,13 @@ class UTMOSScorer(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.model = torch.hub.load(UTMOS_REPO, UTMOS_ENTRY, trust_repo=True)
-        self.model.eval()
+        # cuDNN RNN backward requires training mode, so keep the model in
+        # train() while its parameters stay frozen. BatchNorm layers go back
+        # to eval() so running stats are not updated.
+        self.model.train()
+        for m in self.model.modules():
+            if isinstance(m, torch.nn.modules.batchnorm._BatchNorm):
+                m.eval()
         for p in self.model.parameters():
             p.requires_grad_(False)
 
