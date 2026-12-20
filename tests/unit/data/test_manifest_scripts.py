@@ -120,6 +120,36 @@ def test_generate_voices_cycle(tmp_path):
         sys.path.pop(0)
 
 
+def test_generate_worker_row(tmp_path):
+    import numpy as np
+
+    sys.path.insert(0, str(DATA))
+    try:
+        import generate_kokoro_dataset as gen
+
+        class _Out:
+            audio = np.zeros(2400, dtype=np.float32)
+            phonemes = "h@l"
+            tokens: list = []
+            pred_dur = np.array([4, 4])
+
+        class _Pipe:
+            def __call__(self, text, voice=None, speed=1.0):
+                yield _Out()
+
+        (tmp_path / "wavs").mkdir()
+        gen._WORKER.update(
+            pipe=_Pipe(), out_dir=tmp_path, sample_rate=24000, speed=1.0, offset=0, lang_code="a"
+        )
+        row = gen._worker_generate((1, "hello", "am_adam"))
+        assert row["id"] == "000001"
+        assert row["voice"] == "am_adam"
+        assert row["pred_dur"] == [4, 4]
+        assert (tmp_path / "wavs" / "000001.wav").exists()
+    finally:
+        sys.path.pop(0)
+
+
 def test_pipeline_dry_run(tmp_path):
     out = tmp_path / "out"
     csv = tmp_path / "text.csv"

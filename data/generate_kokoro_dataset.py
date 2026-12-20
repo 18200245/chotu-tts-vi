@@ -9,12 +9,15 @@ Also accepted: a CSV with no header (first column is text), or a column named `t
 
 Outputs (out_dir):
     wavs/<id>.wav
-    metadata.jsonl   (one row per sample: id,text,voice,wav,duration_s,phonemes?,durations?)
+    metadata.jsonl   (one row per sample: id,text,voice,wav,duration_s,phonemes,durations,pred_dur)
     text.csv         (copy of input for traceability)
 
 Notes:
 - Requires Kokoro TTS installed in the environment.
-- This script captures duration/alignment info when available from Kokoro outputs.
+- Durations come from Kokoro itself: raw `pred_dur` (per phoneme, 25 ms frames)
+  plus word-level `start_ts`/`end_ts` seconds when available.
+- `--workers N` runs N Kokoro processes in parallel (each loads its own model
+  copy), which keeps a GPU busier than the sequential pipeline.
 """
 from __future__ import annotations
 
@@ -26,7 +29,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-
 
 HEADER_NAMES = {"text", "sentence", "prompt"}
 
@@ -68,6 +70,119 @@ def _load_kokoro(voice: str, lang_code: str = "a"):
     return KPipeline(lang_code=lang_code)
 
 
+def _synthesize(
+    pipe,
+    text: str,
+    voice: str,
+    speed: float,
+    sample_rate: int,
+    lang_code: str,
+    out_dir: Path,
+    sample_id: str,
+) -> dict[str, Any] | None:
+    """Generate one clip; writes the wav and returns its metadata row."""
+    audio_parts: list[np.ndarray] = []
+    phonemes_all: list[str] = []
+    durs_all: list[Any] = []
+    pred_dur_all: list[int] = []
+
+    for out in pipe(text, voice=voice, speed=speed):
+        audio = getattr(out, "audio", None)
+        if audio is not None:
+            audio_parts.append(np.asarray(audio, dtype=np.float32).reshape(-1))
+        ph = getattr(out, "phonemes", None)
+        if ph:
+            phonemes_all.append(str(ph))
+        # Raw per-phoneme durations in 600-sample frames (25 ms).
+        pd = getattr(out, "pred_dur", None)
+        if pd is not None:
+            pred_dur_all.extend(int(v) for v in pd.reshape(-1).tolist())
+        # Kokoro sets start_ts/end_ts (seconds) per token on the Result.
+        for t in getattr(out, "tokens", None) or []:
+            tok_ph = getattr(t, "phonemes", None)
+            if not tok_ph:
+                continue
+            start = getattr(t, "start_ts", None)
+            end = getattr(t, "end_ts", None)
+            dur = None
+            if start is not None and end is not None:
+                dur = round(float(end) - float(start), 6)
+            durs_all.append({
+                "text": getattr(t, "text", None),
+                "phonemes": tok_ph,
+                "dur": dur,
+                "start": start,
+                "end": end,
+            })
+
+    if not audio_parts:
+        return None
+    audio = np.concatenate(audio_parts).astype(np.float32)
+    wav_dir = out_dir / "wavs"
+    wav_path = wav_dir / f"{sample_id}.wav"
+    import soundfile as sf  # lazy: not needed for --dry-run
+
+    sf.write(str(wav_path), audio, sample_rate)
+    return {
+        "id": sample_id,
+        "text": text,
+        "voice": voice,
+        "lang_code": lang_code,
+        "speed": speed,
+        "wav": str(wav_path.relative_to(out_dir)).replace("\\", "/"),
+        "sample_rate": sample_rate,
+        "duration_s": round(float(len(audio) / sample_rate), 6),
+        "phonemes": " ".join(phonemes_all).strip() or None,
+        "durations": durs_all or None,
+        "pred_dur": pred_dur_all or None,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Parallel generation: one Kokoro model per worker process.
+# --------------------------------------------------------------------------- #
+_WORKER: dict[str, Any] = {}
+
+
+def _worker_init(
+    voice: str, lang_code: str, out_dir: str, sample_rate: int, speed: float, offset: int
+) -> None:
+    import torch
+
+    torch.set_num_threads(1)
+    _WORKER.update(
+        pipe=_load_kokoro(voice, lang_code=lang_code),
+        out_dir=Path(out_dir),
+        sample_rate=sample_rate,
+        speed=speed,
+        offset=offset,
+        lang_code=lang_code,
+    )
+
+
+def _worker_generate(job: tuple[int, str, str]) -> dict[str, Any] | None:
+    i, text, voice = job
+    return _synthesize(
+        _WORKER["pipe"],
+        text,
+        voice,
+        _WORKER["speed"],
+        _WORKER["sample_rate"],
+        _WORKER["lang_code"],
+        _WORKER["out_dir"],
+        f"{_WORKER['offset'] + i:06d}",
+    )
+
+
+def _make_pbar(total: int):
+    try:
+        from tqdm.auto import tqdm
+
+        return tqdm(total=total, desc="kokoro", unit="clip", dynamic_ncols=True)
+    except Exception:  # tqdm is optional
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Generate dataset audio from text.csv using Kokoro TTS")
     ap.add_argument("--input", required=True, help="Path to text.csv (text-only)")
@@ -82,14 +197,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--offset", type=int, default=0, help="Skip the first N texts (chunked runs)")
     ap.add_argument("--append", action="store_true",
                     help="Append to metadata.jsonl instead of overwriting (chunked runs)")
+    ap.add_argument("--workers", type=int, default=1,
+                    help="Parallel Kokoro worker processes (each loads its own model copy)")
     ap.add_argument("--dry-run", action="store_true", help="Write metadata only (no Kokoro/audio). Useful for testing pipeline.")
     args = ap.parse_args(argv)
 
     in_path = Path(args.input)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    wav_dir = out_dir / "wavs"
-    wav_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "wavs").mkdir(parents=True, exist_ok=True)
 
     texts = read_text_csv(in_path)
     if args.offset:
@@ -100,117 +216,82 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"No texts found in {in_path}")
 
     voices = [v.strip() for v in (args.voices or "").split(",") if v.strip()]
+    voice_for = lambda i: voices[(i - 1) % len(voices)] if voices else args.voice  # noqa: E731
 
     dst = out_dir / "text.csv"
     if in_path.resolve() != dst.resolve():
         shutil.copy2(in_path, dst)
 
+    use_workers = args.workers > 1 and not args.dry_run
     pipe = None
-    if not args.dry_run:
+    if not args.dry_run and not use_workers:
         pipe = _load_kokoro(args.voice, lang_code=args.lang_code)
 
-    pbar = None
-    if not args.dry_run:
-        try:
-            from tqdm.auto import tqdm
-
-            pbar = tqdm(total=len(texts), desc="kokoro", unit="clip", dynamic_ncols=True)
-        except Exception:  # tqdm is optional
-            pbar = None
-
+    pbar = None if args.dry_run else _make_pbar(len(texts))
     meta_path = out_dir / "metadata.jsonl"
-    with meta_path.open("a" if args.append else "w", encoding="utf-8") as mf:
-        for i, text in enumerate(texts, start=1):
-            sample_id = f"{args.offset + i:06d}"
-            voice = voices[(i - 1) % len(voices)] if voices else args.voice
-            if pbar is not None:
-                pbar.set_postfix(completed=i - 1, queued=sample_id, remaining=len(texts) - i)
+    mode = "a" if args.append else "w"
 
-            if args.dry_run:
-                row = {
-                    "id": sample_id,
-                    "text": text,
-                    "voice": voice,
-                    "lang_code": args.lang_code,
-                    "speed": args.speed,
-                    "wav": None,
-                    "sample_rate": args.sample_rate,
-                    "duration_s": None,
-                    "phonemes": None,
-                    "durations": None,
-                    "pred_dur": None,
-                    "dry_run": True,
-                }
-                mf.write(json.dumps(row, ensure_ascii=False) + "\n")
-                print(f"[dry-run] {sample_id} {text[:60]}")
-                continue
+    if use_workers:
+        import multiprocessing as mp
 
-            # Kokoro yields chunks; collect audio and any alignment info.
-            audio_parts: list[np.ndarray] = []
-            phonemes_all: list[str] = []
-            durs_all: list[Any] = []
-            pred_dur_all: list[int] = []
-            assert pipe is not None
-            for out in pipe(text, voice=voice, speed=args.speed):
-                # kokoro.KPipeline yields objects with .audio and often .phonemes / .tokens
-                audio = getattr(out, "audio", None)
-                if audio is not None:
-                    a = np.asarray(audio, dtype=np.float32).reshape(-1)
-                    audio_parts.append(a)
-                ph = getattr(out, "phonemes", None)
-                if ph:
-                    phonemes_all.append(str(ph))
-                # Raw per-phoneme durations in 600-sample frames (25 ms).
-                pd = getattr(out, "pred_dur", None)
-                if pd is not None:
-                    pred_dur_all.extend(int(v) for v in pd.reshape(-1).tolist())
-                # Kokoro sets start_ts/end_ts (seconds) per token on the
-                # pipeline Result; that is the duration alignment we want.
-                for t in getattr(out, "tokens", None) or []:
-                    tok_ph = getattr(t, "phonemes", None)
-                    if not tok_ph:
-                        continue
-                    start = getattr(t, "start_ts", None)
-                    end = getattr(t, "end_ts", None)
-                    dur = None
-                    if start is not None and end is not None:
-                        dur = round(float(end) - float(start), 6)
-                    durs_all.append({
-                        "text": getattr(t, "text", None),
-                        "phonemes": tok_ph,
-                        "dur": dur,
-                        "start": start,
-                        "end": end,
-                    })
+        jobs = [(i, text, voice_for(i)) for i, text in enumerate(texts, start=1)]
+        with meta_path.open(mode, encoding="utf-8") as mf, mp.Pool(
+            processes=args.workers,
+            initializer=_worker_init,
+            initargs=(
+                args.voice,
+                args.lang_code,
+                str(out_dir.resolve()),
+                args.sample_rate,
+                args.speed,
+                args.offset,
+            ),
+        ) as pool:
+            for i, row in enumerate(pool.imap(_worker_generate, jobs), start=1):
+                if row is not None:
+                    mf.write(json.dumps(row, ensure_ascii=False) + "\n")
+                if pbar is not None:
+                    lo, hi = i + 1, min(i + args.workers, len(jobs))
+                    pbar.set_postfix(completed=i, queued=f"{lo}-{hi}", remaining=len(jobs) - i)
+                    pbar.update(1)
+    else:
+        with meta_path.open(mode, encoding="utf-8") as mf:
+            for i, text in enumerate(texts, start=1):
+                sample_id = f"{args.offset + i:06d}"
+                voice = voice_for(i)
+                if pbar is not None:
+                    pbar.set_postfix(completed=i - 1, queued=sample_id, remaining=len(texts) - i)
 
-            if not audio_parts:
-                print(f"[skip] {sample_id}: no audio generated")
+                if args.dry_run:
+                    row = {
+                        "id": sample_id,
+                        "text": text,
+                        "voice": voice,
+                        "lang_code": args.lang_code,
+                        "speed": args.speed,
+                        "wav": None,
+                        "sample_rate": args.sample_rate,
+                        "duration_s": None,
+                        "phonemes": None,
+                        "durations": None,
+                        "pred_dur": None,
+                        "dry_run": True,
+                    }
+                    mf.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    print(f"[dry-run] {sample_id} {text[:60]}")
+                    continue
+
+                row = _synthesize(
+                    pipe, text, voice, args.speed, args.sample_rate,
+                    args.lang_code, out_dir, sample_id,
+                )
+                if row is None:
+                    print(f"[skip] {sample_id}: no audio generated")
+                else:
+                    mf.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    print(f"[ok] {sample_id} {row['duration_s']:.2f}s {text[:60]}")
                 if pbar is not None:
                     pbar.update(1)
-                continue
-            audio = np.concatenate(audio_parts).astype(np.float32)
-            wav_path = wav_dir / f"{sample_id}.wav"
-            import soundfile as sf  # lazy: not needed for --dry-run
-
-            sf.write(str(wav_path), audio, args.sample_rate)
-
-            row = {
-                "id": sample_id,
-                "text": text,
-                "voice": voice,
-                "lang_code": args.lang_code,
-                "speed": args.speed,
-                "wav": str(wav_path.relative_to(out_dir)).replace("\\", "/"),
-                "sample_rate": args.sample_rate,
-                "duration_s": round(float(len(audio) / args.sample_rate), 6),
-                "phonemes": " ".join(phonemes_all).strip() or None,
-                "durations": durs_all or None,
-                "pred_dur": pred_dur_all or None,
-            }
-            mf.write(json.dumps(row, ensure_ascii=False) + "\n")
-            print(f"[ok] {sample_id} {row['duration_s']:.2f}s {text[:60]}")
-            if pbar is not None:
-                pbar.update(1)
 
     if pbar is not None:
         pbar.close()
