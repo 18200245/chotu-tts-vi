@@ -109,11 +109,22 @@ def main(argv: list[str] | None = None) -> int:
     if not args.dry_run:
         pipe = _load_kokoro(args.voice, lang_code=args.lang_code)
 
+    pbar = None
+    if not args.dry_run:
+        try:
+            from tqdm.auto import tqdm
+
+            pbar = tqdm(total=len(texts), desc="kokoro", unit="clip", dynamic_ncols=True)
+        except Exception:  # tqdm is optional
+            pbar = None
+
     meta_path = out_dir / "metadata.jsonl"
     with meta_path.open("a" if args.append else "w", encoding="utf-8") as mf:
         for i, text in enumerate(texts, start=1):
             sample_id = f"{args.offset + i:06d}"
             voice = voices[(i - 1) % len(voices)] if voices else args.voice
+            if pbar is not None:
+                pbar.set_postfix(completed=i - 1, queued=sample_id, remaining=len(texts) - i)
 
             if args.dry_run:
                 row = {
@@ -174,6 +185,8 @@ def main(argv: list[str] | None = None) -> int:
 
             if not audio_parts:
                 print(f"[skip] {sample_id}: no audio generated")
+                if pbar is not None:
+                    pbar.update(1)
                 continue
             audio = np.concatenate(audio_parts).astype(np.float32)
             wav_path = wav_dir / f"{sample_id}.wav"
@@ -196,7 +209,11 @@ def main(argv: list[str] | None = None) -> int:
             }
             mf.write(json.dumps(row, ensure_ascii=False) + "\n")
             print(f"[ok] {sample_id} {row['duration_s']:.2f}s {text[:60]}")
+            if pbar is not None:
+                pbar.update(1)
 
+    if pbar is not None:
+        pbar.close()
     print(f"[done] metadata -> {meta_path}")
     return 0
 
