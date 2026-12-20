@@ -18,6 +18,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   bump-and-tag:
@@ -25,7 +26,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.release.outputs.tag }}
-      publish: ${{ steps.release.outputs.publish }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -70,14 +70,13 @@ jobs:
           git push origin "$TAG"
 
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "publish=true" >> "$GITHUB_OUTPUT"
 
-  publish:
-    needs: bump-and-tag
-    if: needs.bump-and-tag.outputs.publish == 'true'
-    permissions:
-      contents: write
-      id-token: write
-    uses: ./.github/workflows/publish.yml
-    with:
-      ref: ${{ needs.bump-and-tag.outputs.tag }}
+      # Dispatch instead of calling publish.yml as a reusable workflow: PyPI
+      # Trusted Publishing matches the workflow that runs the upload, and a
+      # reusable call would attest to auto-release.yml instead.
+      - name: Dispatch publish workflow
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f ref="$TAG"
