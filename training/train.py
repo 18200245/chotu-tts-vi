@@ -12,6 +12,7 @@ import argparse
 import json
 import math
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -132,12 +133,28 @@ def _maybe_init_feature_stats(predictor: ChotuV03Predictor, rows: list[dict]) ->
             predictor.lf0_std.fill_(float(max(f.std(), 1e-3)))
 
 
+def _resolve_amp(device: str, amp: str) -> tuple[bool, torch.dtype | None, str, bool]:
+    """Return (autocast_enabled, dtype, device_type, use_grad_scaler)."""
+    if amp == "none":
+        return False, None, torch.device(device).type, False
+    dev_type = torch.device(device).type
+    if amp == "fp16":
+        if dev_type != "cuda":
+            print(f"[amp] fp16 is only supported on CUDA; falling back to none on {dev_type}", flush=True)
+            return False, None, dev_type, False
+        return True, torch.float16, dev_type, True
+    if amp == "bf16":
+        return True, torch.bfloat16, dev_type, False
+    raise ValueError(f"Unsupported --amp value: {amp!r}")
+
+
 def _loss_from_outputs(
     out: dict[str, torch.Tensor],
     batch: dict[str, torch.Tensor],
     cfg: TrainConfig,
     mcep_std: torch.Tensor | None = None,
 ):
+    out = {k: v.float() if torch.is_floating_point(v) else v for k, v in out.items()}
     f_mask = batch["f_mask"]
     l_dur = duration_loss(out["log_dur"], batch["durs"].long(), batch["p_mask"], cfg.dur_loss)
     if mcep_std is not None:
@@ -174,15 +191,23 @@ def _loss_from_outputs(
     return total, parts
 
 
-def _forward_loss(model: ChotuV03Predictor, batch: dict[str, torch.Tensor], cfg: TrainConfig):
+def _forward_loss(
+    model: ChotuV03Predictor,
+    batch: dict[str, torch.Tensor],
+    cfg: TrainConfig,
+    amp_ctx=None,
+):
+    ctx = amp_ctx() if amp_ctx is not None else nullcontext()
     if cfg.stage == 1:
         # Duration head only: no need to run the decoder.
-        _, log_dur = model.encode_phonemes(
-            batch["ids"], batch["spk"], p_mask=batch["p_mask"]
-        )
-        l_dur = duration_loss(log_dur, batch["durs"].long(), batch["p_mask"], cfg.dur_loss)
+        with ctx:
+            _, log_dur = model.encode_phonemes(
+                batch["ids"], batch["spk"], p_mask=batch["p_mask"]
+            )
+        l_dur = duration_loss(log_dur.float(), batch["durs"].long(), batch["p_mask"], cfg.dur_loss)
         return cfg.w_dur * l_dur, {"dur": float(l_dur.detach())}
-    out = predictor_outputs(model, batch)
+    with ctx:
+        out = predictor_outputs(model, batch)
     return _loss_from_outputs(out, batch, cfg, mcep_std=model.mcep_std)
 
 
@@ -238,6 +263,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--val-every", type=int, default=100)
     ap.add_argument("--val-fraction", type=float, default=0.05)
     ap.add_argument("--device", default="cpu")
+    ap.add_argument("--amp", choices=["none", "fp16", "bf16"], default="none",
+                    help="Mixed precision mode (fp16 uses GradScaler on CUDA; bf16 needs no scaler)")
     ap.add_argument("--threads", type=int, default=4, help="torch.set_num_threads value")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", default=None)
@@ -340,6 +367,14 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(f"[eval] audio metrics via {args.eval_vocoder}", flush=True)
 
+    amp_enabled, amp_dtype, dev_type, use_scaler = _resolve_amp(cfg.device, args.amp)
+    scaler = torch.amp.GradScaler(dev_type, enabled=True) if use_scaler else None
+    if amp_enabled:
+        print(f"[amp] mode={args.amp} device={dev_type} scaler={use_scaler}", flush=True)
+
+    def _amp_ctx():
+        return torch.amp.autocast(device_type=dev_type, dtype=amp_dtype) if amp_enabled else nullcontext()
+
     t0 = time.perf_counter()
     for step in range(start_step, cfg.steps):
         scale = lr_scale(
@@ -356,13 +391,21 @@ def main(argv: list[str] | None = None) -> int:
         ]
         batch = build_batch(batch_rows, cfg.crop_frames, rng)
         batch = {k: v.to(cfg.device) for k, v in batch.items()}
-        loss, parts = _forward_loss(model, batch, cfg)
+        loss, parts = _forward_loss(model, batch, cfg, amp_ctx=_amp_ctx)
 
         opt.zero_grad(set_to_none=True)
-        loss.backward()
-        if cfg.grad_clip > 0:
-            torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
-        opt.step()
+        if scaler is not None:
+            scaler.scale(loss).backward()
+            if cfg.grad_clip > 0:
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
+            scaler.step(opt)
+            scaler.update()
+        else:
+            loss.backward()
+            if cfg.grad_clip > 0:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
+            opt.step()
 
         if (step + 1) % cfg.log_every == 0:
             el = time.perf_counter() - t0

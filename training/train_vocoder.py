@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +37,13 @@ from training.discriminators import (
 )
 from training.eval import audio_metrics, duration_eval
 from training.perceptual import PerceptualLosses
-from training.train import _loss_from_outputs, _maybe_init_feature_stats, _split, predictor_outputs
+from training.train import (
+    _loss_from_outputs,
+    _maybe_init_feature_stats,
+    _resolve_amp,
+    _split,
+    predictor_outputs,
+)
 
 FS = 24000
 
@@ -152,8 +159,11 @@ def _predictor_loss_cfg(args, out_dir: Path) -> TrainConfig:
     )
 
 
-def _e2e_features(predictor, batch, pred_cfg):
-    out = predictor_outputs(predictor, batch)
+def _e2e_features(predictor, batch, pred_cfg, amp_ctx=None):
+    ctx = amp_ctx() if amp_ctx is not None else nullcontext()
+    with ctx:
+        out = predictor_outputs(predictor, batch)
+    out = {k: v.float() if torch.is_floating_point(v) else v for k, v in out.items()}
     p_loss, p_parts = _loss_from_outputs(out, batch, pred_cfg, mcep_std=predictor.mcep_std)
     return out, p_loss, p_parts
 
@@ -180,6 +190,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--save-every", type=int, default=100)
     ap.add_argument("--log-every", type=int, default=10)
     ap.add_argument("--device", default="cpu")
+    ap.add_argument("--amp", choices=["none", "fp16", "bf16"], default="none",
+                    help="Mixed precision mode (fp16 uses GradScaler on CUDA; bf16 needs no scaler)")
     ap.add_argument("--threads", type=int, default=2, help="torch.set_num_threads value")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", default=None)
@@ -342,6 +354,15 @@ def main(argv: list[str] | None = None) -> int:
     cfg["manifest"] = str(cfg["manifest"])
     cfg["out_dir"] = str(cfg["out_dir"])
 
+    amp_enabled, amp_dtype, dev_type, use_scaler = _resolve_amp(args.device, args.amp)
+    scaler_d = torch.amp.GradScaler(dev_type, enabled=True) if use_scaler else None
+    scaler_g = torch.amp.GradScaler(dev_type, enabled=True) if use_scaler else None
+    if amp_enabled:
+        print(f"[amp] mode={args.amp} device={dev_type} scaler={use_scaler}", flush=True)
+
+    def _amp_ctx():
+        return torch.amp.autocast(device_type=dev_type, dtype=amp_dtype) if amp_enabled else nullcontext()
+
     t0 = time.perf_counter()
     pred_frozen: bool | None = None
     for step in range(start_step, args.steps):
@@ -388,7 +409,7 @@ def main(argv: list[str] | None = None) -> int:
                 dec_spk = predictor.get_dec_spk(b["spk"])
             p_loss = None
         else:
-            out, p_loss, p_parts = _e2e_features(predictor, b, pred_cfg)
+            out, p_loss, p_parts = _e2e_features(predictor, b, pred_cfg, amp_ctx=_amp_ctx)
             lf0 = out["lf0"][:, :t_use]
             voi = out["voi"][:, :t_use]
             mcep = out["mcep"][:, :t_use]
@@ -398,25 +419,41 @@ def main(argv: list[str] | None = None) -> int:
             dec_spk = out["dec_spk"]
 
         # ---- Discriminator step ----
-        wav_fake = voc(lf0, voi, mcep, bap, lat, energy, dec_spk)
-        real_outs, _ = disc(wav_gt)
-        fake_outs, _ = disc(wav_fake.detach())
-        d_loss = disc_hinge_loss(real_outs, fake_outs)
+        # Keep vocoder synthesis in float32 (rfft/irfft/complex/phase cumsum).
+        wav_fake = voc(lf0, voi, mcep, bap, lat, energy, dec_spk).float()
+        with _amp_ctx():
+            real_outs, _ = disc(wav_gt)
+            fake_outs, _ = disc(wav_fake.detach())
+        d_loss = disc_hinge_loss(
+            [r.float() for r in real_outs],
+            [f.float() for f in fake_outs],
+        )
         opt_d.zero_grad(set_to_none=True)
-        d_loss.backward()
-        torch.nn.utils.clip_grad_norm_(disc.parameters(), 1.0)
-        opt_d.step()
+        if scaler_d is not None:
+            scaler_d.scale(d_loss).backward()
+            scaler_d.unscale_(opt_d)
+            torch.nn.utils.clip_grad_norm_(disc.parameters(), 1.0)
+            scaler_d.step(opt_d)
+            scaler_d.update()
+        else:
+            d_loss.backward()
+            torch.nn.utils.clip_grad_norm_(disc.parameters(), 1.0)
+            opt_d.step()
 
         # ---- Generator step ----
         for p in disc.parameters():
             p.requires_grad_(False)
         try:
-            fake_outs, fake_fmaps = disc(wav_fake)
-            with torch.no_grad():
-                _, real_fmaps = disc(wav_gt)
-            l_adv = gen_hinge_loss(fake_outs)
-            l_fm = feature_matching_loss(fake_fmaps, real_fmaps)
-            l_mel, l_spec = _mel_and_spectral_l1(wav_fake, wav_gt)
+            with _amp_ctx():
+                fake_outs, fake_fmaps = disc(wav_fake)
+                with torch.no_grad():
+                    _, real_fmaps = disc(wav_gt)
+            l_adv = gen_hinge_loss([f.float() for f in fake_outs])
+            l_fm = feature_matching_loss(
+                [[t.float() for t in fm] for fm in fake_fmaps],
+                [[t.float() for t in fm] for fm in real_fmaps],
+            )
+            l_mel, l_spec = _mel_and_spectral_l1(wav_fake.float(), wav_gt.float())
             g_loss = (
                 args.w_adv * l_adv
                 + args.w_fm * l_fm
@@ -432,21 +469,30 @@ def main(argv: list[str] | None = None) -> int:
                 use_wss = args.w_wss > 0 and (step + 1) % max(args.wss_every, 1) == 0
                 use_utmos = args.w_utmos > 0 and (step + 1) % max(args.utmos_every, 1) == 0
                 if use_wss or use_utmos:
-                    perc = perceptual(wav_fake, wav_gt, FS, use_wss=use_wss, use_utmos=use_utmos)
+                    perc = perceptual(wav_fake.float(), wav_gt.float(), FS, use_wss=use_wss, use_utmos=use_utmos)
                     if "wss" in perc:
-                        g_loss = g_loss + args.w_wss * perc["wss"].to(g_loss.device)
+                        g_loss = g_loss + args.w_wss * perc["wss"].to(g_loss.device, torch.float32)
                         parts["wss"] = float(perc["wss"].detach())
                     if "utmos" in perc:
-                        g_loss = g_loss + args.w_utmos * perc["utmos"].to(g_loss.device)
+                        g_loss = g_loss + args.w_utmos * perc["utmos"].to(g_loss.device, torch.float32)
                         parts["utmos"] = float(perc["utmos"].detach())
 
             opt_g.zero_grad(set_to_none=True)
-            g_loss.backward()
+            if scaler_g is not None:
+                scaler_g.scale(g_loss).backward()
+            else:
+                g_loss.backward()
         finally:
             for p in disc.parameters():
                 p.requires_grad_(True)
-        torch.nn.utils.clip_grad_norm_(gen_params, 1.0)
-        opt_g.step()
+        if scaler_g is not None:
+            scaler_g.unscale_(opt_g)
+            torch.nn.utils.clip_grad_norm_(gen_params, 1.0)
+            scaler_g.step(opt_g)
+            scaler_g.update()
+        else:
+            torch.nn.utils.clip_grad_norm_(gen_params, 1.0)
+            opt_g.step()
 
         if (step + 1) % args.log_every == 0:
             v = lambda x: round(x.detach().item(), 4)  # noqa: E731

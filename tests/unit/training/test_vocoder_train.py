@@ -412,3 +412,86 @@ def test_freeze_pred_steps_bitwise_then_trains(tmp_path, monkeypatch):
     # eval3(False), post-eval3(True), eval4(False), post-eval4(True).
     assert train_calls == [True, False, False, False, True, False, True, False, True]
 
+
+@pytest.mark.parametrize("amp", ["none", "fp16", "bf16"])
+def test_vocoder_train_amp_smoke_cpu(tmp_path, capsys, amp):
+    manifest = _make_manifest(tmp_path, 1)
+    out = tmp_path / f"run_{amp}"
+    tv_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(out),
+            "--stage", "3",
+            "--steps", "1",
+            "--batch-size", "1",
+            "--crop-frames", "8",
+            "--save-every", "1",
+            "--log-every", "1",
+            "--eval-every", "0",
+            "--disc-size", "small",
+            "--device", "cpu",
+            "--amp", amp,
+        ]
+    )
+    captured = capsys.readouterr().out
+    if amp == "fp16":
+        assert "falling back to none" in captured
+    elif amp == "bf16":
+        assert "[amp] mode=bf16" in captured
+    rec = json.loads((out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert np.isfinite(rec["g"]) and np.isfinite(rec["d"])
+
+
+def test_vocoder_grad_scaler_order_mocked_cuda(tmp_path, monkeypatch):
+    manifest = _make_manifest(tmp_path, 1)
+    out = tmp_path / "run_scaler"
+    scalers: list[list[str]] = []
+
+    class _FakeScaler:
+        def __init__(self, device_type, enabled=True):
+            assert device_type == "cuda" and enabled is True
+            self.events: list[str] = ["init"]
+            scalers.append(self.events)
+
+        def scale(self, loss):
+            self.events.append("scale")
+            return loss
+
+        def unscale_(self, opt):
+            self.events.append("unscale_")
+
+        def step(self, opt):
+            self.events.append("step")
+            opt.step()
+
+        def update(self):
+            self.events.append("update")
+
+    monkeypatch.setattr(tv_mod, "CombinedDiscriminators", _tiny_disc)
+    monkeypatch.setattr(
+        tv_mod,
+        "_resolve_amp",
+        lambda device, amp: (True, torch.float16, "cuda", True),
+    )
+    monkeypatch.setattr(torch.amp, "GradScaler", _FakeScaler)
+    monkeypatch.setattr(torch.amp, "autocast", lambda **kwargs: tv_mod.nullcontext())
+
+    tv_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(out),
+            "--stage", "3",
+            "--steps", "1",
+            "--batch-size", "1",
+            "--crop-frames", "8",
+            "--save-every", "1",
+            "--log-every", "1",
+            "--eval-every", "0",
+            "--device", "cpu",
+            "--amp", "fp16",
+        ]
+    )
+    assert len(scalers) == 2
+    assert scalers[0] == ["init", "scale", "unscale_", "step", "update"]
+    assert scalers[1] == ["init", "scale", "unscale_", "step", "update"]
+

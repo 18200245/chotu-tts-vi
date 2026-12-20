@@ -411,3 +411,116 @@ def test_normalized_mcep_loss_balances_gradients(tmp_path):
     grad_mag = raw_pred.grad.abs().mean(dim=(0, 1))
     # Normalized loss gives equal gradient magnitude to coeff 0 and coeffs 4..47.
     assert grad_mag[0].item() == pytest.approx(grad_mag[4:].mean().item(), rel=1e-4)
+
+
+def test_resolve_amp():
+    assert train_mod._resolve_amp("cpu", "none") == (False, None, "cpu", False)
+    assert train_mod._resolve_amp("cuda", "none") == (False, None, "cuda", False)
+    assert train_mod._resolve_amp("cpu", "fp16") == (False, None, "cpu", False)
+    assert train_mod._resolve_amp("cpu", "bf16") == (True, torch.bfloat16, "cpu", False)
+    assert train_mod._resolve_amp("cuda", "fp16") == (True, torch.float16, "cuda", True)
+    assert train_mod._resolve_amp("cuda:0", "fp16") == (True, torch.float16, "cuda", True)
+    assert train_mod._resolve_amp("cuda", "bf16") == (True, torch.bfloat16, "cuda", False)
+    with pytest.raises(ValueError):
+        train_mod._resolve_amp("cpu", "fp8")
+
+
+def test_loss_from_outputs_casts_fp16_voi_safely(tmp_path):
+    from training.config import TrainConfig
+
+    _, rows = _make_manifest(tmp_path, 1)
+    batch = build_batch(rows, crop_frames=8, rng=np.random.default_rng(0))
+    b, t = batch["ids"].shape[0], batch["f_mask"].shape[1]
+    out = {
+        "log_dur": torch.zeros(b, batch["ids"].shape[1], dtype=torch.float16),
+        "lf0": torch.zeros_like(batch["lf0"], dtype=torch.float16),
+        "voi": torch.ones_like(batch["voi"], dtype=torch.float16),
+        "mcep": torch.zeros_like(batch["mcep"], dtype=torch.float16),
+        "bap": torch.full_like(batch["bap"], 0.5, dtype=torch.float16),
+        "latent": torch.zeros(b, t, 32, dtype=torch.float16),
+        "energy": torch.zeros_like(batch["energy"], dtype=torch.float16),
+        "dec_spk": torch.zeros(b, 128, dtype=torch.float16),
+    }
+    cfg = TrainConfig(manifest=tmp_path / "m.jsonl", out_dir=tmp_path, stage=3)
+    loss, parts = train_mod._loss_from_outputs(out, batch, cfg)
+    assert loss.dtype == torch.float32
+    assert torch.isfinite(loss)
+    assert np.isfinite(parts["voi"])
+
+
+@pytest.mark.parametrize("amp", ["none", "fp16", "bf16"])
+def test_train_amp_smoke_cpu(tmp_path, capsys, amp):
+    manifest, _ = _make_manifest(tmp_path, 2)
+    out = tmp_path / f"run_{amp}"
+    train_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(out),
+            "--stage", "3",
+            "--steps", "1",
+            "--batch-size", "1",
+            "--crop-frames", "8",
+            "--save-every", "1",
+            "--log-every", "1",
+            "--val-every", "100",
+            "--device", "cpu",
+            "--amp", amp,
+        ]
+    )
+    captured = capsys.readouterr().out
+    if amp == "fp16":
+        assert "falling back to none" in captured
+    elif amp == "bf16":
+        assert "[amp] mode=bf16" in captured
+    rec = json.loads((out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert np.isfinite(rec["loss"])
+
+
+def test_train_grad_scaler_order_mocked_cuda(tmp_path, monkeypatch):
+    manifest, _ = _make_manifest(tmp_path, 2)
+    out = tmp_path / "run_scaler"
+    events: list[str] = []
+
+    class _FakeScaler:
+        def __init__(self, device_type, enabled=True):
+            assert device_type == "cuda" and enabled is True
+            events.append("init")
+
+        def scale(self, loss):
+            events.append("scale")
+            return loss
+
+        def unscale_(self, opt):
+            events.append("unscale_")
+
+        def step(self, opt):
+            events.append("step")
+            opt.step()
+
+        def update(self):
+            events.append("update")
+
+    monkeypatch.setattr(
+        train_mod,
+        "_resolve_amp",
+        lambda device, amp: (True, torch.float16, "cuda", True),
+    )
+    monkeypatch.setattr(torch.amp, "GradScaler", _FakeScaler)
+    monkeypatch.setattr(torch.amp, "autocast", lambda **kwargs: train_mod.nullcontext())
+
+    train_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(out),
+            "--stage", "3",
+            "--steps", "1",
+            "--batch-size", "1",
+            "--crop-frames", "8",
+            "--save-every", "1",
+            "--log-every", "1",
+            "--val-every", "100",
+            "--device", "cpu",
+            "--amp", "fp16",
+        ]
+    )
+    assert events == ["init", "scale", "unscale_", "step", "update"]

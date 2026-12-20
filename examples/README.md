@@ -13,13 +13,13 @@ End-to-end walkthrough:
 3. **Dataset** — generate Kokoro-TTS audio for **4 voices** (`af_heart`, `af_bella`, `am_adam`, `am_michael`), build manifest, and extract 80 Hz features
 4. **Stage 1** — train duration path
 5. **Stage 2** — train predictor decoder path
-6. **Stage 3** — end-to-end training (predictor + vocoder, with WSS + UTMOS)
+6. **Stage 3** — end-to-end training (predictor + vocoder, medium discriminator, optional WSS/UTMOS)
 7. **Listen** — synthesize and play audio from each stage checkpoint
 
 ## Requirements
 
-- **Colab:** GPU runtime (`Runtime → Change runtime type → GPU`)
-- **Local:** Python 3.10+ and [`uv`](https://docs.astral.sh/uv/) (CPU works with `--disc-size small` for lower memory usage)
+- **Colab:** GPU runtime (`Runtime → Change runtime type → GPU`, defaults to Colab T4 with `fp16` mixed precision via `--amp fp16`; use `bf16` on L4/A100, `none` on CPU)
+- **Local:** Python 3.10+ and [`uv`](https://docs.astral.sh/uv/) (`--disc-size medium` is default; on low-RAM CPU boxes use `--disc-size small` and `VOC_CROP=16`)
 
 ## Running Locally
 
