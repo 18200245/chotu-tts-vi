@@ -19,7 +19,7 @@ import torch
 
 from chotu_tts.models.v03 import ChotuV03Predictor, ChotuV03Vocoder
 from training.config import TrainConfig, lr_scale
-from training.dataset import HOP_80HZ, build_batch, build_vocoder_batch, load_manifest
+from training.dataset import HOP_80HZ, build_batch, build_vocoder_batch, load_manifest, load_sample
 from training.eval import audio_metrics, duration_eval
 from training.losses import (
     delta_std_loss,
@@ -99,12 +99,52 @@ def _bap_loss(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor) -> t
     return masked_l1(pred, target, mask)
 
 
+def _maybe_init_feature_stats(predictor: ChotuV03Predictor, rows: list[dict]) -> None:
+    """Populate default mcep/lf0 normalization buffers from the dataset."""
+    mcep_is_default = (
+        torch.allclose(predictor.mcep_mean, torch.zeros_like(predictor.mcep_mean))
+        and torch.allclose(predictor.mcep_std, torch.ones_like(predictor.mcep_std))
+    )
+    lf0_is_default = (
+        torch.allclose(predictor.lf0_mean, torch.tensor(5.0, device=predictor.lf0_mean.device))
+        and torch.allclose(predictor.lf0_std, torch.tensor(0.35, device=predictor.lf0_std.device))
+    )
+    if not (mcep_is_default or lf0_is_default):
+        return
+    mcep_list = []
+    lf0_list = []
+    for r in rows:
+        s = load_sample(r)
+        if mcep_is_default and len(s.mcep):
+            mcep_list.append(s.mcep)
+        if lf0_is_default and len(s.log_f0):
+            v = s.log_f0[s.voicing > 0.5]
+            if len(v):
+                lf0_list.append(v)
+    with torch.no_grad():
+        if mcep_is_default and mcep_list:
+            m = np.concatenate(mcep_list, axis=0)
+            predictor.mcep_mean.copy_(torch.from_numpy(m.mean(axis=0).astype(np.float32)).to(predictor.mcep_mean.device))
+            predictor.mcep_std.copy_(torch.from_numpy(np.maximum(m.std(axis=0), 1e-3).astype(np.float32)).to(predictor.mcep_std.device))
+        if lf0_is_default and lf0_list:
+            f = np.concatenate(lf0_list, axis=0)
+            predictor.lf0_mean.fill_(float(f.mean()))
+            predictor.lf0_std.fill_(float(max(f.std(), 1e-3)))
+
+
 def _loss_from_outputs(
-    out: dict[str, torch.Tensor], batch: dict[str, torch.Tensor], cfg: TrainConfig
+    out: dict[str, torch.Tensor],
+    batch: dict[str, torch.Tensor],
+    cfg: TrainConfig,
+    mcep_std: torch.Tensor | None = None,
 ):
     f_mask = batch["f_mask"]
     l_dur = duration_loss(out["log_dur"], batch["durs"].long(), batch["p_mask"], cfg.dur_loss)
-    l_mcep = masked_l1(out["mcep"], batch["mcep"], f_mask)
+    if mcep_std is not None:
+        scale = mcep_std.detach().to(out["mcep"].device, out["mcep"].dtype).clamp(min=1e-3)
+        l_mcep = masked_l1((out["mcep"] - batch["mcep"]) / scale, torch.zeros_like(out["mcep"]), f_mask)
+    else:
+        l_mcep = masked_l1(out["mcep"], batch["mcep"], f_mask)
     l_lf0 = delta_std_loss(out["lf0"], batch["lf0"], f_mask * (batch["voi"] > 0.5).float())
     l_energy = delta_std_loss(out["energy"], batch["energy"], f_mask)
     l_bap = _bap_loss(out["bap"], batch["bap"], f_mask)
@@ -143,7 +183,7 @@ def _forward_loss(model: ChotuV03Predictor, batch: dict[str, torch.Tensor], cfg:
         l_dur = duration_loss(log_dur, batch["durs"].long(), batch["p_mask"], cfg.dur_loss)
         return cfg.w_dur * l_dur, {"dur": float(l_dur.detach())}
     out = predictor_outputs(model, batch)
-    return _loss_from_outputs(out, batch, cfg)
+    return _loss_from_outputs(out, batch, cfg, mcep_std=model.mcep_std)
 
 
 def _val_metrics(model: ChotuV03Predictor, batch: dict[str, torch.Tensor], cfg: TrainConfig):
@@ -270,6 +310,9 @@ def main(argv: list[str] | None = None) -> int:
                 "nothing to train. --steps is the TOTAL step count, not additional.",
                 flush=True,
             )
+
+    if cfg.stage in (2, 3):
+        _maybe_init_feature_stats(model, train_rows)
 
     ckpt_dir = cfg.out_dir / "checkpoints"
     log_path = cfg.out_dir / "train_log.jsonl"

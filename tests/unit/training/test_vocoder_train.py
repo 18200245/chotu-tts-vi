@@ -344,3 +344,71 @@ def test_vocoder_stage3_e2e_smoke(tmp_path, monkeypatch):
     assert "mel_sim" in eval_rec
     assert {"dur_mae", "dur_r", "dur_ratio"} <= set(eval_rec)
 
+
+def test_freeze_pred_steps_bitwise_then_trains(tmp_path, monkeypatch):
+    manifest = _make_manifest(tmp_path, 1)
+    out = tmp_path / "run"
+    monkeypatch.setattr(tv_mod, "CombinedDiscriminators", _tiny_disc)
+
+    # Track predictor.train(mode) calls to ensure eval doesn't un-eval while frozen.
+    train_calls: list[bool] = []
+    orig_pred_cls = tv_mod.ChotuV03Predictor
+
+    class SpyPredictor(orig_pred_cls):
+        def train(self, mode: bool = True):
+            train_calls.append(mode)
+            return super().train(mode)
+
+    monkeypatch.setattr(tv_mod, "ChotuV03Predictor", SpyPredictor)
+
+    # Single run crossing --freeze-pred-steps 2 with eval running every step.
+    tv_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(out),
+            "--stage", "3",
+            "--steps", "4",
+            "--batch-size", "1",
+            "--crop-frames", "8",
+            "--save-every", "1",
+            "--log-every", "1",
+            "--eval-every", "1",
+            "--freeze-pred-steps", "2",
+        ]
+    )
+    step1 = torch.load(out / "checkpoints" / "v03_s3_step1.pt", map_location="cpu", weights_only=False)
+    step2 = torch.load(out / "checkpoints" / "v03_s3_step2.pt", map_location="cpu", weights_only=False)
+    step3 = torch.load(out / "checkpoints" / "v03_s3_step3.pt", map_location="cpu", weights_only=False)
+    step4 = torch.load(out / "checkpoints" / "v03_s3_step4.pt", map_location="cpu", weights_only=False)
+
+    # Frozen steps (1 -> 2): predictor bitwise unchanged, vocoder trained, pred=0.0.
+    for k in step1["predictor_state_dict"]:
+        assert torch.equal(step1["predictor_state_dict"][k], step2["predictor_state_dict"][k]), k
+    assert any(
+        not torch.equal(step1["vocoder_state_dict"][k], step2["vocoder_state_dict"][k])
+        for k in step1["vocoder_state_dict"]
+        if step1["vocoder_state_dict"][k].is_floating_point()
+    )
+
+    # Unfrozen steps (2 -> 3 -> 4): predictor trains.
+    changed_2_3 = [
+        k for k in step2["predictor_state_dict"]
+        if step2["predictor_state_dict"][k].is_floating_point()
+        and not torch.equal(step2["predictor_state_dict"][k], step3["predictor_state_dict"][k])
+    ]
+    changed_3_4 = [
+        k for k in step3["predictor_state_dict"]
+        if step3["predictor_state_dict"][k].is_floating_point()
+        and not torch.equal(step3["predictor_state_dict"][k], step4["predictor_state_dict"][k])
+    ]
+    assert len(changed_2_3) > 0 and len(changed_3_4) > 0
+
+    recs = [json.loads(x) for x in (out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()]
+    assert recs[0]["pred"] == 0.0 and recs[1]["pred"] == 0.0
+    assert recs[2]["pred"] > 0.0 and recs[3]["pred"] > 0.0
+
+    # Eval must not call predictor.train(True) during frozen steps 0..1.
+    # Sequence: init(True), freeze(False), eval1(False), eval2(False), unfreeze(True),
+    # eval3(False), post-eval3(True), eval4(False), post-eval4(True).
+    assert train_calls == [True, False, False, False, True, False, True, False, True]
+

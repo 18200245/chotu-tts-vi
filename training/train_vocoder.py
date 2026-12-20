@@ -27,7 +27,7 @@ import torch.nn.functional as F
 
 from chotu_tts.models.v03 import ChotuV03Predictor, ChotuV03Vocoder
 from training.config import TrainConfig, lr_scale
-from training.dataset import HOP_80HZ, build_vocoder_batch, load_manifest, load_sample
+from training.dataset import HOP_80HZ, build_vocoder_batch, load_manifest
 from training.discriminators import (
     CombinedDiscriminators,
     disc_hinge_loss,
@@ -36,7 +36,7 @@ from training.discriminators import (
 )
 from training.eval import audio_metrics, duration_eval
 from training.perceptual import PerceptualLosses
-from training.train import _loss_from_outputs, _split, predictor_outputs
+from training.train import _loss_from_outputs, _maybe_init_feature_stats, _split, predictor_outputs
 
 FS = 24000
 
@@ -152,42 +152,9 @@ def _predictor_loss_cfg(args, out_dir: Path) -> TrainConfig:
     )
 
 
-def _maybe_init_feature_stats(predictor: ChotuV03Predictor, rows: list[dict]) -> None:
-    """Populate default mcep/lf0 normalization buffers from the dataset."""
-    mcep_is_default = (
-        torch.allclose(predictor.mcep_mean, torch.zeros_like(predictor.mcep_mean))
-        and torch.allclose(predictor.mcep_std, torch.ones_like(predictor.mcep_std))
-    )
-    lf0_is_default = (
-        torch.allclose(predictor.lf0_mean, torch.tensor(5.0, device=predictor.lf0_mean.device))
-        and torch.allclose(predictor.lf0_std, torch.tensor(0.35, device=predictor.lf0_std.device))
-    )
-    if not (mcep_is_default or lf0_is_default):
-        return
-    mcep_list = []
-    lf0_list = []
-    for r in rows:
-        s = load_sample(r)
-        if mcep_is_default and len(s.mcep):
-            mcep_list.append(s.mcep)
-        if lf0_is_default and len(s.log_f0):
-            v = s.log_f0[s.voicing > 0.5]
-            if len(v):
-                lf0_list.append(v)
-    with torch.no_grad():
-        if mcep_is_default and mcep_list:
-            m = np.concatenate(mcep_list, axis=0)
-            predictor.mcep_mean.copy_(torch.from_numpy(m.mean(axis=0).astype(np.float32)).to(predictor.mcep_mean.device))
-            predictor.mcep_std.copy_(torch.from_numpy(np.maximum(m.std(axis=0), 1e-3).astype(np.float32)).to(predictor.mcep_std.device))
-        if lf0_is_default and lf0_list:
-            f = np.concatenate(lf0_list, axis=0)
-            predictor.lf0_mean.fill_(float(f.mean()))
-            predictor.lf0_std.fill_(float(max(f.std(), 1e-3)))
-
-
 def _e2e_features(predictor, batch, pred_cfg):
     out = predictor_outputs(predictor, batch)
-    p_loss, p_parts = _loss_from_outputs(out, batch, pred_cfg)
+    p_loss, p_parts = _loss_from_outputs(out, batch, pred_cfg, mcep_std=predictor.mcep_std)
     return out, p_loss, p_parts
 
 
@@ -228,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--w-mel", type=float, default=15.0)
     ap.add_argument("--w-spec", type=float, default=1.0)
     ap.add_argument("--w-pred", type=float, default=1.0, help="Predictor feature/duration loss weight")
+    ap.add_argument("--freeze-pred-steps", type=int, default=0,
+                    help="Freeze predictor and feed GT features to vocoder for the first N steps")
     ap.add_argument("--pred-w-latent", type=float, default=0.0,
                     help="Weight of the latent->0 regularizer (default 0: latent feeds the vocoder)")
     ap.add_argument("--w-wss", type=float, default=0.0, help="Speaker-similarity loss weight (0 = off)")
@@ -374,7 +343,20 @@ def main(argv: list[str] | None = None) -> int:
     cfg["out_dir"] = str(cfg["out_dir"])
 
     t0 = time.perf_counter()
+    pred_frozen: bool | None = None
     for step in range(start_step, args.steps):
+        freeze_pred = step < args.freeze_pred_steps
+        if freeze_pred and pred_frozen is not True:
+            for p in predictor.parameters():
+                p.requires_grad_(False)
+            predictor.eval()
+            pred_frozen = True
+        elif not freeze_pred and pred_frozen is not False:
+            for p in predictor.parameters():
+                p.requires_grad_(True)
+            predictor.train()
+            pred_frozen = False
+
         scale = lr_scale(step, args.steps, args.warmup_steps, args.min_lr_ratio, args.lr_schedule)
         for group in opt_g.param_groups:
             group["lr"] = group["base_lr"] * scale
@@ -392,14 +374,28 @@ def main(argv: list[str] | None = None) -> int:
         t_use = min(t_use, args.crop_frames)
         wav_gt = wav_gt[:, : t_use * HOP_80HZ]
 
-        out, p_loss, p_parts = _e2e_features(predictor, b, pred_cfg)
-        lf0 = out["lf0"][:, :t_use]
-        voi = out["voi"][:, :t_use]
-        mcep = out["mcep"][:, :t_use]
-        bap = out["bap"][:, :t_use]
-        energy = out["energy"][:, :t_use]
-        lat = out["latent"][:, :t_use]
-        dec_spk = out["dec_spk"]
+        if freeze_pred:
+            lf0 = b["lf0"][:, :t_use]
+            voi = b["voi"][:, :t_use]
+            mcep = b["mcep"][:, :t_use]
+            bap = b["bap"][:, :t_use]
+            energy = b["energy"][:, :t_use]
+            lat = torch.zeros(
+                lf0.shape[0], t_use, predictor.n_latent,
+                device=lf0.device, dtype=lf0.dtype,
+            )
+            with torch.no_grad():
+                dec_spk = predictor.get_dec_spk(b["spk"])
+            p_loss = None
+        else:
+            out, p_loss, p_parts = _e2e_features(predictor, b, pred_cfg)
+            lf0 = out["lf0"][:, :t_use]
+            voi = out["voi"][:, :t_use]
+            mcep = out["mcep"][:, :t_use]
+            bap = out["bap"][:, :t_use]
+            energy = out["energy"][:, :t_use]
+            lat = out["latent"][:, :t_use]
+            dec_spk = out["dec_spk"]
 
         # ---- Discriminator step ----
         wav_fake = voc(lf0, voi, mcep, bap, lat, energy, dec_spk)
@@ -426,9 +422,12 @@ def main(argv: list[str] | None = None) -> int:
                 + args.w_fm * l_fm
                 + args.w_mel * l_mel
                 + args.w_spec * l_spec
-                + args.w_pred * p_loss
             )
-            parts: dict[str, float] = {"pred": float(p_loss.detach())}
+            if p_loss is not None:
+                g_loss = g_loss + args.w_pred * p_loss
+                parts: dict[str, float] = {"pred": float(p_loss.detach())}
+            else:
+                parts = {"pred": 0.0}
             if perceptual is not None:
                 use_wss = args.w_wss > 0 and (step + 1) % max(args.wss_every, 1) == 0
                 use_utmos = args.w_utmos > 0 and (step + 1) % max(args.utmos_every, 1) == 0
@@ -498,7 +497,8 @@ def main(argv: list[str] | None = None) -> int:
                     metrics.update(duration_eval(predictor, eb))
                 else:
                     metrics = None
-            predictor.train()
+            if not freeze_pred:
+                predictor.train()
             voc.train()
             if metrics is not None:
                 rec_e = {"step": step + 1, "stage": 3,

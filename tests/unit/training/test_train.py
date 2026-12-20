@@ -305,3 +305,109 @@ def test_train_stage1_smoke(tmp_path):
     rec = json.loads((out / "train_log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
     assert set(rec) >= {"step", "loss", "dur"}
     assert np.isfinite(rec["dur"])
+
+
+def test_stage1_to_stage2_inits_feature_stats_without_overwriting(tmp_path):
+    manifest, _ = _make_manifest(tmp_path, 2)
+    s1_out = tmp_path / "s1"
+    s2_out = tmp_path / "s2"
+    train_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(s1_out),
+            "--stage", "1",
+            "--steps", "1",
+            "--batch-size", "1",
+            "--crop-frames", "8",
+            "--save-every", "1",
+            "--log-every", "1",
+            "--val-every", "100",
+        ]
+    )
+    s1_ckpt = s1_out / "checkpoints" / "v03_s1_latest.pt"
+    s1_sd = torch.load(s1_ckpt, map_location="cpu", weights_only=False)["model_state_dict"]
+    # Stage 1 leaves stats at defaults.
+    assert torch.allclose(s1_sd["mcep_mean"], torch.zeros_like(s1_sd["mcep_mean"]))
+    assert torch.allclose(s1_sd["mcep_std"], torch.ones_like(s1_sd["mcep_std"]))
+
+    # Entering stage 2 from stage 1 initializes buffers from train_rows.
+    train_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(s2_out),
+            "--stage", "2",
+            "--steps", "2",
+            "--batch-size", "1",
+            "--crop-frames", "8",
+            "--save-every", "2",
+            "--log-every", "1",
+            "--val-every", "100",
+            "--resume", str(s1_ckpt),
+        ]
+    )
+    s2_ckpt = s2_out / "checkpoints" / "v03_s2_latest.pt"
+    s2_saved = torch.load(s2_ckpt, map_location="cpu", weights_only=False)
+    s2_sd = s2_saved["model_state_dict"]
+    assert not torch.allclose(s2_sd["mcep_mean"], torch.zeros_like(s2_sd["mcep_mean"]))
+    assert not torch.allclose(s2_sd["mcep_std"], torch.ones_like(s2_sd["mcep_std"]))
+    assert not torch.allclose(s2_sd["lf0_mean"], torch.tensor(5.0))
+    assert not torch.allclose(s2_sd["lf0_std"], torch.tensor(0.35))
+
+    # Overwrite with sentinel non-default stats and resume S2: must not be overwritten.
+    sentinel_mean = torch.full_like(s2_sd["mcep_mean"], 7.0)
+    sentinel_std = torch.full_like(s2_sd["mcep_std"], 2.0)
+    s2_sd["mcep_mean"] = sentinel_mean.clone()
+    s2_sd["mcep_std"] = sentinel_std.clone()
+    s2_sd["lf0_mean"] = torch.tensor(6.0)
+    s2_sd["lf0_std"] = torch.tensor(0.5)
+    torch.save(s2_saved, s2_ckpt)
+
+    train_mod.main(
+        [
+            "--manifest", str(manifest),
+            "--out-dir", str(s2_out),
+            "--stage", "2",
+            "--steps", "3",
+            "--batch-size", "1",
+            "--crop-frames", "8",
+            "--save-every", "3",
+            "--log-every", "1",
+            "--val-every", "100",
+            "--resume", str(s2_ckpt),
+        ]
+    )
+    s2_resumed = torch.load(s2_ckpt, map_location="cpu", weights_only=False)["model_state_dict"]
+    assert torch.allclose(s2_resumed["mcep_mean"], sentinel_mean)
+    assert torch.allclose(s2_resumed["mcep_std"], sentinel_std)
+    assert torch.allclose(s2_resumed["lf0_mean"], torch.tensor(6.0))
+    assert torch.allclose(s2_resumed["lf0_std"], torch.tensor(0.5))
+
+
+def test_normalized_mcep_loss_balances_gradients(tmp_path):
+    from training.config import TrainConfig
+
+    _, rows = _make_manifest(tmp_path, 1)
+    batch = build_batch(rows, crop_frames=8, rng=np.random.default_rng(0))
+    b, t = batch["ids"].shape[0], batch["f_mask"].shape[1]
+    mcep_std = torch.ones(48)
+    mcep_std[0] = 2.2
+    mcep_std[4:] = 0.1
+    # Parameterize prediction in normalized units (matching predictor: out * mcep_std + mcep_mean).
+    raw_pred = torch.zeros(b, t, 48, requires_grad=True)
+    mcep_pred = raw_pred * mcep_std
+    out = {
+        "log_dur": torch.zeros(b, batch["ids"].shape[1]),
+        "lf0": torch.zeros_like(batch["lf0"]),
+        "voi": torch.zeros_like(batch["voi"]),
+        "mcep": mcep_pred,
+        "bap": torch.full_like(batch["bap"], 0.5),
+        "latent": torch.zeros(b, t, 32),
+        "energy": torch.zeros_like(batch["energy"]),
+        "dec_spk": torch.zeros(b, 128),
+    }
+    cfg = TrainConfig(manifest=tmp_path / "m.jsonl", out_dir=tmp_path, stage=2)
+    loss, _ = train_mod._loss_from_outputs(out, batch, cfg, mcep_std=mcep_std)
+    loss.backward()
+    grad_mag = raw_pred.grad.abs().mean(dim=(0, 1))
+    # Normalized loss gives equal gradient magnitude to coeff 0 and coeffs 4..47.
+    assert grad_mag[0].item() == pytest.approx(grad_mag[4:].mean().item(), rel=1e-4)
