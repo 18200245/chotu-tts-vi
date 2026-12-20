@@ -77,25 +77,50 @@ def estimate_f0_autocorr(
     lag_max = min(n_fft // 2, int(fs / fmin))
     f0 = np.zeros(t_len, dtype=np.float32)
     voicing = np.zeros(t_len, dtype=np.float32)
+    if t_len == 0:
+        return f0, voicing
 
-    for t in range(t_len):
-        x = frames[t] - np.mean(frames[t])
-        if float(np.dot(x, x)) < 1e-7:
-            continue
-        spec = np.fft.rfft(x, n=2 * n_fft)
-        ac = np.fft.irfft(spec * np.conj(spec), n=2 * n_fft)[: lag_max + 1]
-        ac_norm = ac / (ac[0] + 1e-12)
-        seg = ac_norm[lag_min : lag_max + 1]
-        best_idx = int(np.argmax(seg))
-        if float(seg[best_idx]) > 0.35:
-            lag = float(lag_min + best_idx)
-            if 0 < best_idx < len(seg) - 1:
-                y0, y1, y2 = seg[best_idx - 1], seg[best_idx], seg[best_idx + 1]
-                denom = y0 - 2.0 * y1 + y2
-                if abs(denom) > 1e-9:
-                    lag = lag + 0.5 * (y0 - y2) / denom
-            f0[t] = float(np.clip(fs / max(lag, 1.0), fmin, fmax))
-            voicing[t] = 1.0
+    x = frames - frames.mean(axis=1, keepdims=True)
+    energy = np.einsum("ij,ij->i", x, x)
+    active = energy >= 1e-7
+    if not np.any(active):
+        return f0, voicing
+
+    xa = x[active]
+    n_ac = 2 * n_fft
+    spec = np.fft.rfft(xa, n=n_ac, axis=1)
+    ac = np.fft.irfft(spec * np.conj(spec), n=n_ac, axis=1)[:, : lag_max + 1]
+    ac_norm = ac / (ac[:, :1] + 1e-12)
+    seg = ac_norm[:, lag_min : lag_max + 1]
+
+    best_idx = np.argmax(seg, axis=1)
+    best_val = seg[np.arange(len(seg)), best_idx]
+    voiced_local = best_val > 0.35
+
+    if np.any(voiced_local):
+        active_idx = np.nonzero(active)[0]
+        v_idx = np.nonzero(voiced_local)[0]
+        bi = best_idx[v_idx]
+        lag = (lag_min + bi).astype(np.float64)
+
+        mid = (bi > 0) & (bi < seg.shape[1] - 1)
+        if np.any(mid):
+            vi_m = v_idx[mid]
+            bi_m = bi[mid]
+            y0 = seg[vi_m, bi_m - 1]
+            y1 = seg[vi_m, bi_m]
+            y2 = seg[vi_m, bi_m + 1]
+            denom = y0 - 2.0 * y1 + y2
+            ok = np.abs(denom) > 1e-9
+            if np.any(ok):
+                shift = 0.5 * (y0[ok] - y2[ok]) / denom[ok]
+                mid_pos = np.nonzero(mid)[0][ok]
+                lag[mid_pos] = lag[mid_pos] + shift
+
+        f0_vals = np.clip(fs / np.maximum(lag, 1.0), fmin, fmax).astype(np.float32)
+        target = active_idx[v_idx]
+        f0[target] = f0_vals
+        voicing[target] = 1.0
     return f0, voicing
 
 

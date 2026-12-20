@@ -79,10 +79,12 @@ Computes `mcep`, `bap`, `log_f0`, `voicing`, `energy`, phoneme `ids`, and frame 
 ```bash
 uv run python data/extract_features.py \
   --manifest out/data/manifest.jsonl \
-  --out-dir out/data/feats
+  --out-dir out/data/feats \
+  --workers 4 \
+  --resume
 ```
 
-Optional flags: `--vocab path/to/vocab.json` (defaults to v0.3 vocab from Hub), `--limit`.
+Optional flags: `--vocab path/to/vocab.json` (defaults to v0.3 vocab from Hub), `--workers N` (parallel worker processes), `--resume` (skip already-extracted clips), `--compress` (use `np.savez_compressed`; off by default for faster writes), `--limit`.
 
 ## Files
 
