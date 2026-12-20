@@ -27,7 +27,7 @@ import torch.nn.functional as F
 
 from chotu_tts.models.v03 import ChotuV03Predictor, ChotuV03Vocoder
 from training.config import TrainConfig, lr_scale
-from training.dataset import HOP_80HZ, build_vocoder_batch, load_manifest
+from training.dataset import HOP_80HZ, build_vocoder_batch, load_manifest, load_sample
 from training.discriminators import (
     CombinedDiscriminators,
     disc_hinge_loss,
@@ -74,7 +74,7 @@ def _hann_window(n_fft: int, device: torch.device) -> torch.Tensor:
 def _stft_mag(x: torch.Tensor, n_fft: int, hop: int) -> torch.Tensor:
     win = _hann_window(n_fft, x.device)
     spec = torch.stft(x, n_fft, hop_length=hop, win_length=n_fft, window=win, return_complex=True)
-    return torch.abs(spec)
+    return torch.sqrt(spec.real.square() + spec.imag.square() + 1e-9)
 
 
 def _mel_l1(
@@ -152,6 +152,39 @@ def _predictor_loss_cfg(args, out_dir: Path) -> TrainConfig:
     )
 
 
+def _maybe_init_feature_stats(predictor: ChotuV03Predictor, rows: list[dict]) -> None:
+    """Populate default mcep/lf0 normalization buffers from the dataset."""
+    mcep_is_default = (
+        torch.allclose(predictor.mcep_mean, torch.zeros_like(predictor.mcep_mean))
+        and torch.allclose(predictor.mcep_std, torch.ones_like(predictor.mcep_std))
+    )
+    lf0_is_default = (
+        torch.allclose(predictor.lf0_mean, torch.tensor(5.0, device=predictor.lf0_mean.device))
+        and torch.allclose(predictor.lf0_std, torch.tensor(0.35, device=predictor.lf0_std.device))
+    )
+    if not (mcep_is_default or lf0_is_default):
+        return
+    mcep_list = []
+    lf0_list = []
+    for r in rows:
+        s = load_sample(r)
+        if mcep_is_default and len(s.mcep):
+            mcep_list.append(s.mcep)
+        if lf0_is_default and len(s.log_f0):
+            v = s.log_f0[s.voicing > 0.5]
+            if len(v):
+                lf0_list.append(v)
+    with torch.no_grad():
+        if mcep_is_default and mcep_list:
+            m = np.concatenate(mcep_list, axis=0)
+            predictor.mcep_mean.copy_(torch.from_numpy(m.mean(axis=0).astype(np.float32)).to(predictor.mcep_mean.device))
+            predictor.mcep_std.copy_(torch.from_numpy(np.maximum(m.std(axis=0), 1e-3).astype(np.float32)).to(predictor.mcep_std.device))
+        if lf0_is_default and lf0_list:
+            f = np.concatenate(lf0_list, axis=0)
+            predictor.lf0_mean.fill_(float(f.mean()))
+            predictor.lf0_std.fill_(float(max(f.std(), 1e-3)))
+
+
 def _e2e_features(predictor, batch, pred_cfg):
     out = predictor_outputs(predictor, batch)
     p_loss, p_parts = _loss_from_outputs(out, batch, pred_cfg)
@@ -167,9 +200,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--crop-frames", type=int, default=64)
     ap.add_argument("--lr-g", type=float, default=1e-4)
-    ap.add_argument("--lr-d", type=float, default=2e-4)
+    ap.add_argument("--lr-d", type=float, default=None,
+                    help="Discriminator LR (default: min(lr_g, 1e-4) from scratch, 2e-4 with --init-ckpt)")
     ap.add_argument("--lr-voc-mult", type=float, default=None,
-                    help="Vocoder LR multiplier (default: 0.25 of --lr-g)")
+                    help="Vocoder LR multiplier (default: 1.0 from scratch, 0.25 with --init-ckpt)")
     ap.add_argument("--weight-decay", type=float, default=0.01)
     ap.add_argument("--lr-schedule", choices=["constant", "cosine"], default="cosine")
     ap.add_argument("--warmup-steps", type=int, default=0)
@@ -187,11 +221,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="Predictor checkpoint (e.g. runs/v03_s2/checkpoints/v03_s2_latest.pt)")
     ap.add_argument("--init-voice-table", action=argparse.BooleanOptionalAction, default=True,
                     help="Copy --init-ckpt speaker vectors into voice_table[:, enc_dim:]")
-    ap.add_argument("--disc-size", choices=["full", "small"], default="full",
-                    help="small = low-memory discriminator config for CPU boxes")
+    ap.add_argument("--disc-size", choices=["full", "medium", "small"], default="medium",
+                    help="Discriminator size preset (default: medium)")
     ap.add_argument("--w-adv", type=float, default=1.0)
-    ap.add_argument("--w-fm", type=float, default=1.0)
-    ap.add_argument("--w-mel", type=float, default=2.0)
+    ap.add_argument("--w-fm", type=float, default=2.0)
+    ap.add_argument("--w-mel", type=float, default=15.0)
     ap.add_argument("--w-spec", type=float, default=1.0)
     ap.add_argument("--w-pred", type=float, default=1.0, help="Predictor feature/duration loss weight")
     ap.add_argument("--pred-w-latent", type=float, default=0.0,
@@ -220,8 +254,23 @@ def main(argv: list[str] | None = None) -> int:
     log_path = out_dir / "train_log.jsonl"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    predictor = ChotuV03Predictor().to(args.device).train()
-    voc = ChotuV03Vocoder().to(args.device).train()
+    init_ck = torch.load(args.init_ckpt, map_location="cpu", weights_only=False) if args.init_ckpt else None
+    init_pred_ck = torch.load(args.init_predictor, map_location="cpu", weights_only=False) if args.init_predictor else None
+    resume_ck = torch.load(args.resume, map_location="cpu", weights_only=False) if args.resume else None
+
+    pred_model_cfg = (
+        (resume_ck.get("predictor_config") or resume_ck.get("model_config")) if resume_ck else None
+    ) or (
+        (init_pred_ck.get("model_config") or init_pred_ck.get("predictor_config")) if init_pred_ck else None
+    ) or {}
+    voc_model_cfg = (
+        (resume_ck.get("vocoder_config") if resume_ck else None)
+        or (init_ck.get("vocoder_config") if init_ck else None)
+        or {}
+    )
+
+    predictor = ChotuV03Predictor(pred_model_cfg).to(args.device).train()
+    voc = ChotuV03Vocoder(voc_model_cfg).to(args.device).train()
     if args.disc_size == "small":
         disc = CombinedDiscriminators(
             periods=(2, 3),
@@ -229,16 +278,19 @@ def main(argv: list[str] | None = None) -> int:
             resolutions=((512, 128, 256),),
             mrd_channels=(8, 16),
         ).to(args.device).train()
+    elif args.disc_size == "medium" and hasattr(CombinedDiscriminators, "from_preset"):
+        disc = CombinedDiscriminators.from_preset("medium").to(args.device).train()
     else:
         disc = CombinedDiscriminators().to(args.device).train()
 
-    voc_mult = args.lr_voc_mult if args.lr_voc_mult is not None else 0.25
+    lr_d = args.lr_d if args.lr_d is not None else (2e-4 if args.init_ckpt else min(args.lr_g, 1e-4))
+    voc_mult = args.lr_voc_mult if args.lr_voc_mult is not None else (0.25 if args.init_ckpt else 1.0)
     gen_groups = [
         {"params": list(predictor.parameters()), "lr": args.lr_g},
         {"params": list(voc.parameters()), "lr": args.lr_g * voc_mult},
     ]
     opt_g = torch.optim.AdamW(gen_groups, betas=(0.8, 0.99), weight_decay=args.weight_decay)
-    opt_d = torch.optim.AdamW(disc.parameters(), lr=args.lr_d, betas=(0.8, 0.99), weight_decay=args.weight_decay)
+    opt_d = torch.optim.AdamW(disc.parameters(), lr=lr_d, betas=(0.8, 0.99), weight_decay=args.weight_decay)
     for group in list(opt_g.param_groups) + list(opt_d.param_groups):
         group["base_lr"] = group["lr"]
     gen_params = [p for g in opt_g.param_groups for p in g["params"]]
@@ -246,20 +298,19 @@ def main(argv: list[str] | None = None) -> int:
     n_disc = sum(p.numel() for p in disc.parameters())
     print(
         f"[stage 3 E2E] trainable: generator {n_gen:,} params "
-        f"(vocoder lr x{voc_mult:g}), discriminator {n_disc:,} params",
+        f"(vocoder lr x{voc_mult:g}), discriminator {n_disc:,} params (lr_d={lr_d:g})",
         flush=True,
     )
     start_step = 0
 
-    if args.init_ckpt:
-        ck = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
-        sd = ck.get("vocoder_state_dict")
+    if init_ck is not None:
+        sd = init_ck.get("vocoder_state_dict")
         if sd is None:
             raise KeyError(f"{args.init_ckpt}: no vocoder_state_dict")
         missing, unexpected = voc.load_state_dict(sd, strict=False)
         print(f"[init] {args.init_ckpt}: missing={len(missing)} unexpected={len(unexpected)}", flush=True)
         if args.init_voice_table:
-            res = _init_voice_table_from_spk_emb(predictor, ck)
+            res = _init_voice_table_from_spk_emb(predictor, init_ck)
             if res is not None:
                 print(
                     f"[init] voice_table[:, {predictor.enc_dim}:] <- spk_emb "
@@ -267,9 +318,8 @@ def main(argv: list[str] | None = None) -> int:
                     flush=True,
                 )
 
-    if args.init_predictor:
-        ck = torch.load(args.init_predictor, map_location="cpu", weights_only=False)
-        sd = ck.get("model_state_dict") or ck.get("predictor_state_dict")
+    if init_pred_ck is not None:
+        sd = init_pred_ck.get("model_state_dict") or init_pred_ck.get("predictor_state_dict")
         if sd is None:
             raise KeyError(f"{args.init_predictor}: no model_state_dict/predictor_state_dict")
         missing, unexpected = predictor.load_state_dict(sd, strict=False)
@@ -278,23 +328,22 @@ def main(argv: list[str] | None = None) -> int:
             flush=True,
         )
 
-    if args.resume:
-        ck = torch.load(args.resume, map_location="cpu", weights_only=False)
-        voc.load_state_dict(ck["vocoder_state_dict"])
-        if "predictor_state_dict" in ck:
-            predictor.load_state_dict(ck["predictor_state_dict"])
-        disc.load_state_dict(ck["disc_state_dict"])
+    if resume_ck is not None:
+        voc.load_state_dict(resume_ck["vocoder_state_dict"])
+        if "predictor_state_dict" in resume_ck:
+            predictor.load_state_dict(resume_ck["predictor_state_dict"])
+        disc.load_state_dict(resume_ck["disc_state_dict"])
         for name, opt, key in (("opt_g", opt_g, "opt_g_state_dict"), ("opt_d", opt_d, "opt_d_state_dict")):
             try:
-                opt.load_state_dict(ck[key])
+                opt.load_state_dict(resume_ck[key])
             except Exception as e:  # param groups changed between runs
                 print(f"[resume] {name} state skipped: {e}", flush=True)
         bases_g = [args.lr_g] + [args.lr_g * voc_mult] * (len(opt_g.param_groups) - 1)
         for group, base in zip(opt_g.param_groups, bases_g):
             group["base_lr"] = base
         for group in opt_d.param_groups:
-            group["base_lr"] = args.lr_d
-        start_step = int(ck.get("step", 0))
+            group["base_lr"] = lr_d
+        start_step = int(resume_ck.get("step", 0))
         print(f"[resume] {args.resume} @ step {start_step}", flush=True)
         if start_step >= args.steps:
             print(
@@ -302,6 +351,8 @@ def main(argv: list[str] | None = None) -> int:
                 "nothing to train. --steps is the TOTAL step count, not additional.",
                 flush=True,
             )
+    else:
+        _maybe_init_feature_stats(predictor, train_rows)
 
     perceptual = None
     if args.w_wss > 0 or args.w_utmos > 0 or args.eval_wss or args.eval_utmos:
@@ -357,6 +408,7 @@ def main(argv: list[str] | None = None) -> int:
         d_loss = disc_hinge_loss(real_outs, fake_outs)
         opt_d.zero_grad(set_to_none=True)
         d_loss.backward()
+        torch.nn.utils.clip_grad_norm_(disc.parameters(), 1.0)
         opt_d.step()
 
         # ---- Generator step ----
@@ -429,32 +481,34 @@ def main(argv: list[str] | None = None) -> int:
                 wav_gt_e = eb["wav"]
                 fm_e = eb["f_mask"]
                 t_e = int(fm_e.sum(dim=1).min().item())
-                if t_e <= 2:
-                    continue
-                t_e = min(t_e, args.crop_frames)
-                wav_gt_e = wav_gt_e[:, : t_e * HOP_80HZ]
-                out_e = predictor_outputs(predictor, eb)
-                wav_fake_e = voc(
-                    out_e["lf0"][:, :t_e],
-                    out_e["voi"][:, :t_e],
-                    out_e["mcep"][:, :t_e],
-                    out_e["bap"][:, :t_e],
-                    out_e["latent"][:, :t_e],
-                    out_e["energy"][:, :t_e],
-                    out_e["dec_spk"],
-                )
-                metrics = audio_metrics(wav_fake_e, wav_gt_e, FS, perceptual)
-                metrics.update(duration_eval(predictor, eb))
+                if t_e > 2:
+                    t_e = min(t_e, args.crop_frames)
+                    wav_gt_e = wav_gt_e[:, : t_e * HOP_80HZ]
+                    out_e = predictor_outputs(predictor, eb)
+                    wav_fake_e = voc(
+                        out_e["lf0"][:, :t_e],
+                        out_e["voi"][:, :t_e],
+                        out_e["mcep"][:, :t_e],
+                        out_e["bap"][:, :t_e],
+                        out_e["latent"][:, :t_e],
+                        out_e["energy"][:, :t_e],
+                        out_e["dec_spk"],
+                    )
+                    metrics = audio_metrics(wav_fake_e, wav_gt_e, FS, perceptual)
+                    metrics.update(duration_eval(predictor, eb))
+                else:
+                    metrics = None
             predictor.train()
             voc.train()
-            rec_e = {"step": step + 1, "stage": 3,
-                     **{k: round(v, 4) for k, v in metrics.items()}}
-            with (out_dir / "eval_log.jsonl").open("a", encoding="utf-8") as f:
-                f.write(json.dumps(rec_e) + "\n")
-            print(
-                f"[eval {step + 1:5d}] " + " ".join(f"{k}={v:.4f}" for k, v in metrics.items()),
-                flush=True,
-            )
+            if metrics is not None:
+                rec_e = {"step": step + 1, "stage": 3,
+                         **{k: round(v, 4) for k, v in metrics.items()}}
+                with (out_dir / "eval_log.jsonl").open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(rec_e) + "\n")
+                print(
+                    f"[eval {step + 1:5d}] " + " ".join(f"{k}={v:.4f}" for k, v in metrics.items()),
+                    flush=True,
+                )
 
         budget_hit = bool(args.max_minutes) and (time.perf_counter() - t0 >= args.max_minutes * 60)
         if (step + 1) % args.save_every == 0 or (step + 1) == args.steps or budget_hit:

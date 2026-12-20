@@ -42,6 +42,7 @@ def main(argv: list[str] | None = None) -> int:
                 "dry_run": bool(row.get("dry_run", not row.get("wav"))),
                 "phonemes": row.get("phonemes"),
                 "durations": durs,
+                "pred_dur": row.get("pred_dur"),
                 "duration_s": row.get("duration_s"),
             }
             out.write(json.dumps(rec, ensure_ascii=False) + "\n")

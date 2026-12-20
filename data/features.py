@@ -21,7 +21,7 @@ OVERLAP = N_FFT - HOP_80HZ  # 724
 PAD_LEFT = OVERLAP // 2  # 362
 N_MCEP = 48
 N_BAP = 5
-BAP_EDGES_HZ = (0.0, 1000.0, 2500.0, 4500.0, 7500.0, FS / 2.0)
+BAP_EDGES_HZ = (0.0, 1000.0, 2000.0, 4000.0, 8000.0, FS / 2.0)
 
 
 def _hz_to_mel(f_hz: np.ndarray) -> np.ndarray:

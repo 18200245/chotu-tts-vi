@@ -24,6 +24,10 @@ from chotu_tts.models.v03 import ChotuV03Predictor, ChotuV03Vocoder
 
 TEXT = "Hello, this is Chotu speaking from a training checkpoint."
 VOICE = "af_heart"
+VOICES = (
+    "af_heart", "af_bella", "af_nicole", "am_adam",
+    "am_fenrir", "am_michael", "bf_emma", "bm_lewis",
+)
 
 
 def _load_predictor(path: Path) -> ChotuV03Predictor:
@@ -52,7 +56,8 @@ def _load_vocoder(path: Path):
 
 def _synth(pred, voc, spk_emb, use_voice_table: bool, vocab: Path, text: str, voice: str) -> torch.Tensor:
     ids = torch.tensor(text_to_phoneme_ids(text, vocab, voice), dtype=torch.long)[None]
-    spk = torch.zeros(1, dtype=torch.long)
+    spk_id = VOICES.index(voice) if voice in VOICES else 0
+    spk = torch.tensor([spk_id], dtype=torch.long)
     with torch.inference_mode():
         enc, log_dur = pred.encode_phonemes(ids, spk)
         durs = torch.round(torch.exp(log_dur)).clamp(min=1).long()[0]

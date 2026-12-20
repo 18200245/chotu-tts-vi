@@ -249,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
         weight_decay=cfg.weight_decay,
     )
     start_step = 0
+    lr_step_offset = 0
 
     if cfg.resume is not None:
         ck = torch.load(cfg.resume, map_location="cpu", weights_only=False)
@@ -259,6 +260,9 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as e:  # param groups changed between stages
                 print(f"[resume] optimizer state skipped: {e}", flush=True)
         start_step = int(ck.get("step", 0))
+        prev_stage = ck.get("train_config", {}).get("stage") if isinstance(ck.get("train_config"), dict) else None
+        if prev_stage is not None and int(prev_stage) != cfg.stage:
+            lr_step_offset = start_step
         print(f"[resume] {cfg.resume} @ step {start_step}", flush=True)
         if start_step >= cfg.steps:
             print(
@@ -295,7 +299,13 @@ def main(argv: list[str] | None = None) -> int:
 
     t0 = time.perf_counter()
     for step in range(start_step, cfg.steps):
-        scale = lr_scale(step, cfg.steps, cfg.warmup_steps, cfg.min_lr_ratio, cfg.lr_schedule)
+        scale = lr_scale(
+            step - lr_step_offset,
+            cfg.steps - lr_step_offset,
+            cfg.warmup_steps,
+            cfg.min_lr_ratio,
+            cfg.lr_schedule,
+        )
         for group in opt.param_groups:
             group["lr"] = cfg.lr * scale
         batch_rows = [

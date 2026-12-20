@@ -39,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
                 "voice": row.get("voice"),
                 "phonemes": row.get("phonemes"),
                 "durations": row.get("durations"),
+                "pred_dur": row.get("pred_dur"),
             }
             out.write(json.dumps(manifest, ensure_ascii=False) + "\n")
             n += 1

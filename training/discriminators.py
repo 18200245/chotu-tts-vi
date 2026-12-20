@@ -8,6 +8,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.nn.utils.parametrizations import weight_norm
 
 
 class PeriodDiscriminator(nn.Module):
@@ -17,13 +18,13 @@ class PeriodDiscriminator(nn.Module):
         convs = []
         in_ch = 1
         for ch in channels:
-            convs.append(nn.Conv2d(in_ch, ch, (5, 1), (3, 1), padding=(2, 0)))
+            convs.append(weight_norm(nn.Conv2d(in_ch, ch, (5, 1), (3, 1), padding=(2, 0))))
             convs.append(nn.LeakyReLU(0.1))
             in_ch = ch
-        convs.append(nn.Conv2d(in_ch, in_ch, (5, 1), 1, padding=(2, 0)))
+        convs.append(weight_norm(nn.Conv2d(in_ch, in_ch, (5, 1), 1, padding=(2, 0))))
         convs.append(nn.LeakyReLU(0.1))
         self.convs = nn.ModuleList(convs)
-        self.conv_post = nn.Conv2d(in_ch, 1, (3, 1), 1, padding=(1, 0))
+        self.conv_post = weight_norm(nn.Conv2d(in_ch, 1, (3, 1), 1, padding=(1, 0)))
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, list[torch.Tensor]]:
         # x: [B, T] -> [B, 1, T]
@@ -74,13 +75,13 @@ class ResolutionDiscriminator(nn.Module):
         convs = []
         in_ch = 2
         for ch in channels:
-            convs.append(nn.Conv2d(in_ch, ch, 3, 1, padding=1))
+            convs.append(weight_norm(nn.Conv2d(in_ch, ch, 3, 1, padding=1)))
             convs.append(nn.LeakyReLU(0.1))
             in_ch = ch
-        convs.append(nn.Conv2d(in_ch, in_ch, 3, 1, padding=1))
+        convs.append(weight_norm(nn.Conv2d(in_ch, in_ch, 3, 1, padding=1)))
         convs.append(nn.LeakyReLU(0.1))
         self.convs = nn.ModuleList(convs)
-        self.conv_post = nn.Conv2d(in_ch, 1, 3, 1, padding=1)
+        self.conv_post = weight_norm(nn.Conv2d(in_ch, 1, 3, 1, padding=1))
         self.register_buffer("window", torch.hann_window(win), persistent=False)
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, list[torch.Tensor]]:
@@ -118,6 +119,28 @@ class MultiResolutionDiscriminator(nn.Module):
         return outs, fmapss
 
 
+DISC_PRESETS: dict[str, dict] = {
+    "small": {
+        "periods": (2, 3),
+        "mpd_channels": (8, 16),
+        "resolutions": ((512, 128, 256),),
+        "mrd_channels": (8, 16),
+    },
+    "medium": {
+        "periods": (2, 3, 5, 7),
+        "mpd_channels": (16, 64, 128),
+        "resolutions": ((512, 120, 240), (1024, 240, 600), (2048, 300, 1200)),
+        "mrd_channels": (16, 64, 128),
+    },
+    "full": {
+        "periods": (2, 3, 5, 7, 11),
+        "mpd_channels": (32, 128, 512, 1024),
+        "resolutions": ((1024, 120, 600), (2048, 240, 1200), (512, 50, 240)),
+        "mrd_channels": (32, 128, 512),
+    },
+}
+
+
 class CombinedDiscriminators(nn.Module):
     def __init__(
         self,
@@ -129,6 +152,12 @@ class CombinedDiscriminators(nn.Module):
         super().__init__()
         self.mpd = MultiPeriodDiscriminator(periods, mpd_channels)
         self.mrd = MultiResolutionDiscriminator(resolutions, mrd_channels)
+
+    @classmethod
+    def from_preset(cls, name: str) -> CombinedDiscriminators:
+        if name not in DISC_PRESETS:
+            raise ValueError(f"Unknown discriminator preset {name!r}; expected one of {tuple(DISC_PRESETS)}")
+        return cls(**DISC_PRESETS[name])
 
     def forward(self, x: torch.Tensor):
         o1, f1 = self.mpd(x)
