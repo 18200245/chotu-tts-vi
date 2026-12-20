@@ -81,11 +81,12 @@ class ResolutionDiscriminator(nn.Module):
         convs.append(nn.LeakyReLU(0.1))
         self.convs = nn.ModuleList(convs)
         self.conv_post = nn.Conv2d(in_ch, 1, 3, 1, padding=1)
+        self.register_buffer("window", torch.hann_window(win), persistent=False)
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, list[torch.Tensor]]:
         spec = torch.stft(
             x, self.n_fft, hop_length=self.hop, win_length=self.win,
-            window=torch.hann_window(self.win, device=x.device), return_complex=True,
+            window=self.window, return_complex=True,
         )
         x2 = torch.stack([spec.real, spec.imag], dim=1)  # [B, 2, F, T]
         fmaps = []

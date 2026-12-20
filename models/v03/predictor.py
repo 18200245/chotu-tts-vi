@@ -31,9 +31,8 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
 
 def exclusive_self_attention_proj(y: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
     """XSA: remove the self-value direction from the attention output."""
-    v_norm = v / (torch.linalg.norm(v, dim=-1, keepdim=True) + 1e-6)
-    proj = (y * v_norm).sum(dim=-1, keepdim=True) * v_norm
-    return y - proj
+    s = torch.linalg.norm(v, dim=-1, keepdim=True) + 1e-6
+    return y - ((y * v).sum(dim=-1, keepdim=True) / (s * s)) * v
 
 
 class SwiGLUFFN(nn.Module):
@@ -96,6 +95,44 @@ class LoopedXSASWABlock(nn.Module):
             rope_base ** (torch.arange(0, self.head_dim, 2, dtype=torch.float32) / self.head_dim)
         )
         self.register_buffer("inv_freq", inv_freq, persistent=False)
+        self._attn_bias_cache: dict[tuple[Any, ...], tuple[torch.Tensor, ...]] = {}
+        self._step_const_cache: dict[tuple[torch.dtype, torch.device], tuple[torch.Tensor, torch.Tensor]] = {}
+
+    def _get_step_consts(self, dtype: torch.dtype, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        key = (dtype, device)
+        pair = self._step_const_cache.get(key)
+        if pair is None:
+            pair = (
+                torch.tensor(-1e9, device=device, dtype=dtype),
+                torch.tensor(0.0, device=device, dtype=dtype),
+            )
+            self._step_const_cache[key] = pair
+        return pair
+
+    def _get_block_biases(
+        self, seq_len: int, block_q: int, dtype: torch.dtype, device: torch.device
+    ) -> tuple[torch.Tensor, ...]:
+        key = (seq_len, block_q, self.window, self.lookahead, self.num_sinks, dtype, device)
+        cached = self._attn_bias_cache.get(key)
+        if cached is not None:
+            return cached
+        neg_inf, zero = self._get_step_consts(dtype, device)
+        biases: list[torch.Tensor] = []
+        for q0 in range(0, seq_len, block_q):
+            q1 = min(seq_len, q0 + block_q)
+            k0 = max(0, q0 - self.window + 1)
+            k1 = min(seq_len, q1 + self.lookahead)
+            q_pos = torch.arange(q0, q1, device=device, dtype=torch.int64).unsqueeze(1)
+            k_pos = torch.arange(k0, k1, device=device, dtype=torch.int64).unsqueeze(0)
+            win_valid = (k_pos >= (q_pos - self.window + 1)) & (k_pos <= (q_pos + self.lookahead))
+            sink_valid = torch.ones((q1 - q0, self.num_sinks), device=device, dtype=torch.bool)
+            valid = torch.cat((sink_valid, win_valid), dim=1).unsqueeze(0).unsqueeze(0)
+            biases.append(torch.where(valid, zero, neg_inf))
+        result = tuple(biases)
+        if len(self._attn_bias_cache) >= 32:
+            self._attn_bias_cache.clear()
+        self._attn_bias_cache[key] = result
+        return result
 
     def _rope_cos_sin(self, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         freqs = positions.to(dtype=self.inv_freq.dtype).unsqueeze(-1) * self.inv_freq.unsqueeze(0)
@@ -119,20 +156,16 @@ class LoopedXSASWABlock(nn.Module):
         pos = torch.arange(seq_len, device=device, dtype=torch.int64)
         cos, sin = self._rope_cos_sin(pos)
 
-        q_pos = pos.unsqueeze(1)
-        k_pos = pos.unsqueeze(0)
-        win_valid = (k_pos >= (q_pos - self.window + 1)) & (k_pos <= (q_pos + self.lookahead))
-        sink_valid = torch.ones((seq_len, self.num_sinks), device=device, dtype=torch.bool)
-        valid = torch.cat((sink_valid, win_valid), dim=1).unsqueeze(0).unsqueeze(0)
-
-        if mask is not None:
-            key_pad = mask.to(dtype=torch.bool).unsqueeze(1).unsqueeze(2)
+        block_q = 64 if seq_len <= 256 else 128
+        neg_inf, zero = self._get_step_consts(x.dtype, device)
+        if mask is None:
+            block_biases = self._get_block_biases(seq_len, block_q, x.dtype, device)
+            key_pad_full = None
+            sink_pad = None
+        else:
+            block_biases = self._get_block_biases(seq_len, block_q, x.dtype, device)
+            key_pad_full = mask.to(dtype=torch.bool)
             sink_pad = torch.ones((bsz, 1, 1, self.num_sinks), device=device, dtype=torch.bool)
-            valid = valid & torch.cat((sink_pad, key_pad), dim=-1)
-
-        neg_inf = torch.tensor(-1e9, device=device, dtype=x.dtype)
-        zero = torch.tensor(0.0, device=device, dtype=x.dtype)
-        attn_bias = torch.where(valid, zero, neg_inf)
 
         h = x
         for loop_idx in range(self.num_loops):
@@ -145,12 +178,35 @@ class LoopedXSASWABlock(nn.Module):
 
             sk = self.sink_k[loop_idx].expand(bsz, -1, -1, -1)
             sv = self.sink_v[loop_idx].expand(bsz, -1, -1, -1)
-            k_full = torch.cat((sk, k), dim=2)
-            v_full = torch.cat((sv, v), dim=2)
 
-            scores = torch.matmul(q, k_full.transpose(-2, -1)) * self.scale
-            attn = torch.softmax(scores + attn_bias, dim=-1)
-            y = torch.matmul(attn, v_full)
+            if seq_len <= block_q:
+                k_full = torch.cat((sk, k), dim=2)
+                v_full = torch.cat((sv, v), dim=2)
+                attn_bias = block_biases[0]
+                if key_pad_full is not None:
+                    pad_valid = torch.cat((sink_pad, key_pad_full.unsqueeze(1).unsqueeze(2)), dim=-1)
+                    attn_bias = torch.where(pad_valid, attn_bias, neg_inf)
+                scores = torch.matmul(q, k_full.transpose(-2, -1)) * self.scale
+                attn = torch.softmax(scores + attn_bias, dim=-1)
+                y = torch.matmul(attn, v_full)
+            else:
+                y_chunks: list[torch.Tensor] = []
+                for bi, q0 in enumerate(range(0, seq_len, block_q)):
+                    q1 = min(seq_len, q0 + block_q)
+                    k0 = max(0, q0 - self.window + 1)
+                    k1 = min(seq_len, q1 + self.lookahead)
+                    k_full = torch.cat((sk, k[:, :, k0:k1, :]), dim=2)
+                    v_full = torch.cat((sv, v[:, :, k0:k1, :]), dim=2)
+                    attn_bias = block_biases[bi]
+                    if key_pad_full is not None:
+                        pad_valid = torch.cat(
+                            (sink_pad, key_pad_full[:, k0:k1].unsqueeze(1).unsqueeze(2)), dim=-1
+                        )
+                        attn_bias = torch.where(pad_valid, attn_bias, neg_inf)
+                    scores = torch.matmul(q[:, :, q0:q1, :], k_full.transpose(-2, -1)) * self.scale
+                    attn = torch.softmax(scores + attn_bias, dim=-1)
+                    y_chunks.append(torch.matmul(attn, v_full))
+                y = torch.cat(y_chunks, dim=2)
 
             z = exclusive_self_attention_proj(y, v)
             z = z.transpose(1, 2).contiguous().view(bsz, seq_len, self.dim)
@@ -196,8 +252,7 @@ class LoopedXSASWABlock(nn.Module):
         )
         valid = torch.cat((sink_valid, cache_valid, chunk_valid), dim=1).unsqueeze(0).unsqueeze(0)
 
-        neg_inf = torch.tensor(-1e9, device=device, dtype=x_chunk.dtype)
-        zero = torch.tensor(0.0, device=device, dtype=x_chunk.dtype)
+        neg_inf, zero = self._get_step_consts(x_chunk.dtype, device)
         attn_bias = torch.where(valid, zero, neg_inf)
 
         h = x_chunk
@@ -228,8 +283,14 @@ class LoopedXSASWABlock(nn.Module):
             h = h + self.out_proj(z)
             h = h + self.ffn(self.norm2(h))
 
-            k_new = torch.cat((k_cache, k[:, :, :c_end, :]), dim=2)[:, :, -self.window :, :]
-            v_new = torch.cat((v_cache, v[:, :, :c_end, :]), dim=2)[:, :, -self.window :, :]
+            if c_end == 0:
+                k_new, v_new = k_cache, v_cache
+            elif c_end >= self.window:
+                k_new = k[:, :, c_end - self.window : c_end, :]
+                v_new = v[:, :, c_end - self.window : c_end, :]
+            else:
+                k_new = torch.cat((k_cache[:, :, c_end:, :], k[:, :, :c_end, :]), dim=2)
+                v_new = torch.cat((v_cache[:, :, c_end:, :], v[:, :, :c_end, :]), dim=2)
             new_cache_layers.append(torch.stack((k_new, v_new), dim=0))
 
         return h, torch.stack(new_cache_layers, dim=0), pos_off_t + c_len_t

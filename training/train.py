@@ -198,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--val-every", type=int, default=100)
     ap.add_argument("--val-fraction", type=float, default=0.05)
     ap.add_argument("--device", default="cpu")
+    ap.add_argument("--threads", type=int, default=4, help="torch.set_num_threads value")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", default=None)
     args = ap.parse_args(argv)
@@ -227,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     torch.manual_seed(cfg.seed)
+    torch.set_num_threads(args.threads)
     rng = np.random.default_rng(cfg.seed)
     rows = load_manifest(cfg.manifest)
     train_rows, val_rows = _split(rows, cfg.val_fraction, cfg.seed)

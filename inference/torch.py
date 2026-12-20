@@ -21,10 +21,19 @@ from cli.voices import load_voice
 class TorchBackend(Backend):
     """PyTorch backend for Chotu-TTS v0.3 (predictor + DSP neural vocoder)."""
 
-    def __init__(self, model_path: str, device: str = "cpu", sample_rate: int = 24000):
+    def __init__(
+        self,
+        model_path: str,
+        device: str = "cpu",
+        sample_rate: int = 24000,
+        num_threads: int | None = None,
+    ):
         self.model_path = str(model_path)
         self.device = torch.device(device)
         self.sample_rate = sample_rate
+        if self.device.type == "cpu":
+            torch.set_num_threads(2 if num_threads is None else int(num_threads))
+        self.num_threads = torch.get_num_threads()
 
         ckpt = torch.load(self.model_path, map_location="cpu", weights_only=False)
         self.predictor = ChotuV03Predictor(ckpt["predictor_config"])
@@ -95,17 +104,19 @@ class TorchBackend(Backend):
 
         n = len(ids)
         pos = 0
+        c_len_buf = torch.empty((1,), device=dev, dtype=torch.int64)
+        commit_buf = torch.empty((1,), device=dev, dtype=torch.int64)
         with torch.inference_mode():
             while pos < n:
                 c_len = min(chunk_size, n - pos)
                 win = ids[pos : min(n, pos + c_len + lookahead)]
                 chunk = torch.tensor([win], dtype=torch.long, device=dev)
-                c_len_t = torch.tensor([c_len], device=dev, dtype=torch.int64)
+                c_len_buf[0] = c_len
 
                 # 1. Phoneme encoder
                 x_enc = p.emb(chunk) + enc_spk
                 enc_chunk, enc_kv, enc_pos = p.encoder.forward_step(
-                    x_enc, enc_kv, enc_pos, commit_len=c_len_t, film=None
+                    x_enc, enc_kv, enc_pos, commit_len=c_len_buf, film=None
                 )
                 log_dur = p.dur_head(enc_chunk).squeeze(-1)
 
@@ -119,8 +130,8 @@ class TorchBackend(Backend):
                 t_commit = int(ends[c_len - 1])
 
                 frame_idx = torch.arange(t_all, device=dev, dtype=torch.int64)
-                phoneme_idx = torch.sum(
-                    (frame_idx.unsqueeze(1) >= ends.unsqueeze(0)).to(torch.int64), dim=1
+                phoneme_idx = torch.repeat_interleave(
+                    torch.arange(durs_all.shape[0], device=dev, dtype=torch.int64), durs_all
                 )
                 exp_enc = enc_chunk[:, phoneme_idx, :]
                 dur_f = durs_all[phoneme_idx].to(torch.float32)
@@ -141,20 +152,12 @@ class TorchBackend(Backend):
 
                 # 3. Frame decoder
                 h_dec = p.dec_in(torch.cat([exp_enc, pos_feats], dim=-1)) + dec_bias
+                commit_buf[0] = t_commit
                 h_dec, dec_kv, dec_pos = p.decoder.forward_step(
-                    h_dec, dec_kv, dec_pos, commit_len=torch.tensor([t_commit], device=dev),
-                    film=dec_film,
+                    h_dec, dec_kv, dec_pos, commit_len=commit_buf, film=dec_film
                 )
                 out = p.out_head(h_dec)
-                log_f0 = torch.clamp(out[:, :, 0] * p.lf0_std + p.lf0_mean, 3.85, 6.2)
-                voi = torch.sigmoid(out[:, :, 1])
-                mcep = out[:, :, 2 : 2 + p.n_mcep] * p.mcep_std + p.mcep_mean
-                bap = 0.03 + 0.97 * torch.sigmoid(
-                    out[:, :, 2 + p.n_mcep : 2 + p.n_mcep + p.n_bap]
-                )
-                lat_s = 2 + p.n_mcep + p.n_bap
-                lat = out[:, :, lat_s : lat_s + p.n_latent]
-                energy = out[:, :, -1]
+                log_f0, voi, mcep, bap, lat, energy = p._split_outputs(out)
 
                 # 4. Vocoder (1-frame lookahead halo)
                 feat80 = torch.cat(

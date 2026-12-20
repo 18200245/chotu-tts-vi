@@ -59,28 +59,67 @@ def _mel_basis(n_mels: int = 80, n_fft: int = 1024, sr: int = FS) -> torch.Tenso
 
 
 _MEL = _mel_basis()
+_WIN_CACHE: dict[tuple[int, torch.device], torch.Tensor] = {}
 
 
-def _mel_l1(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+def _hann_window(n_fft: int, device: torch.device) -> torch.Tensor:
+    key = (n_fft, device)
+    win = _WIN_CACHE.get(key)
+    if win is None:
+        win = torch.hann_window(n_fft, device=device)
+        _WIN_CACHE[key] = win
+    return win
+
+
+def _stft_mag(x: torch.Tensor, n_fft: int, hop: int) -> torch.Tensor:
+    win = _hann_window(n_fft, x.device)
+    spec = torch.stft(x, n_fft, hop_length=hop, win_length=n_fft, window=win, return_complex=True)
+    return torch.abs(spec)
+
+
+def _mel_l1(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    pred_mag: torch.Tensor | None = None,
+    target_mag: torch.Tensor | None = None,
+) -> torch.Tensor:
     mel = _MEL.to(pred.device)
-    win = torch.hann_window(1024, device=pred.device)
+    if pred_mag is None:
+        pred_mag = _stft_mag(pred, 1024, 256)
+    if target_mag is None:
+        target_mag = _stft_mag(target, 1024, 256)
 
-    def _logmel(x: torch.Tensor) -> torch.Tensor:
-        spec = torch.stft(x, 1024, hop_length=256, win_length=1024, window=win, return_complex=True)
-        power = (torch.abs(spec) ** 2).transpose(1, 2)  # [B, T, F]
+    def _logmel(mag: torch.Tensor) -> torch.Tensor:
+        power = (mag ** 2).transpose(1, 2)  # [B, T, F]
         return torch.log(power @ mel.T + 1e-6)  # [B, T, n_mels]
 
-    return F.l1_loss(_logmel(pred), _logmel(target))
+    return F.l1_loss(_logmel(pred_mag), _logmel(target_mag))
 
 
-def _spectral_l1(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+def _spectral_l1(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    pred_mag_1024: torch.Tensor | None = None,
+    target_mag_1024: torch.Tensor | None = None,
+) -> torch.Tensor:
     loss = 0.0
     for n_fft, hop in ((512, 128), (1024, 256), (2048, 512)):
-        win = torch.hann_window(n_fft, device=pred.device)
-        p = torch.stft(pred, n_fft, hop_length=hop, win_length=n_fft, window=win, return_complex=True)
-        t = torch.stft(target, n_fft, hop_length=hop, win_length=n_fft, window=win, return_complex=True)
-        loss = loss + F.l1_loss(torch.abs(p), torch.abs(t))
+        if n_fft == 1024 and pred_mag_1024 is not None and target_mag_1024 is not None:
+            p_mag, t_mag = pred_mag_1024, target_mag_1024
+        else:
+            p_mag = _stft_mag(pred, n_fft, hop)
+            t_mag = _stft_mag(target, n_fft, hop)
+        loss = loss + F.l1_loss(p_mag, t_mag)
     return loss / 3
+
+
+def _mel_and_spectral_l1(pred: torch.Tensor, target: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    pred_mag_1024 = _stft_mag(pred, 1024, 256)
+    target_mag_1024 = _stft_mag(target, 1024, 256)
+    return (
+        _mel_l1(pred, target, pred_mag=pred_mag_1024, target_mag=target_mag_1024),
+        _spectral_l1(pred, target, pred_mag_1024=pred_mag_1024, target_mag_1024=target_mag_1024),
+    )
 
 
 def _save(path: Path, state: dict) -> None:
@@ -140,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--save-every", type=int, default=100)
     ap.add_argument("--log-every", type=int, default=10)
     ap.add_argument("--device", default="cpu")
+    ap.add_argument("--threads", type=int, default=2, help="torch.set_num_threads value")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", default=None)
     ap.add_argument("--init-ckpt", default=None, help="Optional .pt with vocoder_state_dict to initialize")
@@ -171,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     torch.manual_seed(args.seed)
-    torch.set_num_threads(2)
+    torch.set_num_threads(args.threads)
     rng = np.random.default_rng(args.seed)
     rows = load_manifest(args.manifest)
     train_rows, val_rows = _split(rows, args.val_fraction, args.seed)
@@ -311,8 +351,7 @@ def main(argv: list[str] | None = None) -> int:
         dec_spk = out["dec_spk"]
 
         # ---- Discriminator step ----
-        with torch.no_grad():
-            wav_fake = voc(lf0, voi, mcep, bap, lat, energy, dec_spk)
+        wav_fake = voc(lf0, voi, mcep, bap, lat, energy, dec_spk)
         real_outs, _ = disc(wav_gt)
         fake_outs, _ = disc(wav_fake.detach())
         d_loss = disc_hinge_loss(real_outs, fake_outs)
@@ -321,36 +360,40 @@ def main(argv: list[str] | None = None) -> int:
         opt_d.step()
 
         # ---- Generator step ----
-        wav_fake = voc(lf0, voi, mcep, bap, lat, energy, dec_spk)
-        fake_outs, fake_fmaps = disc(wav_fake)
-        with torch.no_grad():
-            _, real_fmaps = disc(wav_gt)
-        l_adv = gen_hinge_loss(fake_outs)
-        l_fm = feature_matching_loss(fake_fmaps, real_fmaps)
-        l_mel = _mel_l1(wav_fake, wav_gt)
-        l_spec = _spectral_l1(wav_fake, wav_gt)
-        g_loss = (
-            args.w_adv * l_adv
-            + args.w_fm * l_fm
-            + args.w_mel * l_mel
-            + args.w_spec * l_spec
-            + args.w_pred * p_loss
-        )
-        parts: dict[str, float] = {"pred": float(p_loss.detach())}
-        if perceptual is not None:
-            use_wss = args.w_wss > 0 and (step + 1) % max(args.wss_every, 1) == 0
-            use_utmos = args.w_utmos > 0 and (step + 1) % max(args.utmos_every, 1) == 0
-            if use_wss or use_utmos:
-                perc = perceptual(wav_fake, wav_gt, FS, use_wss=use_wss, use_utmos=use_utmos)
-                if "wss" in perc:
-                    g_loss = g_loss + args.w_wss * perc["wss"].to(g_loss.device)
-                    parts["wss"] = float(perc["wss"].detach())
-                if "utmos" in perc:
-                    g_loss = g_loss + args.w_utmos * perc["utmos"].to(g_loss.device)
-                    parts["utmos"] = float(perc["utmos"].detach())
+        for p in disc.parameters():
+            p.requires_grad_(False)
+        try:
+            fake_outs, fake_fmaps = disc(wav_fake)
+            with torch.no_grad():
+                _, real_fmaps = disc(wav_gt)
+            l_adv = gen_hinge_loss(fake_outs)
+            l_fm = feature_matching_loss(fake_fmaps, real_fmaps)
+            l_mel, l_spec = _mel_and_spectral_l1(wav_fake, wav_gt)
+            g_loss = (
+                args.w_adv * l_adv
+                + args.w_fm * l_fm
+                + args.w_mel * l_mel
+                + args.w_spec * l_spec
+                + args.w_pred * p_loss
+            )
+            parts: dict[str, float] = {"pred": float(p_loss.detach())}
+            if perceptual is not None:
+                use_wss = args.w_wss > 0 and (step + 1) % max(args.wss_every, 1) == 0
+                use_utmos = args.w_utmos > 0 and (step + 1) % max(args.utmos_every, 1) == 0
+                if use_wss or use_utmos:
+                    perc = perceptual(wav_fake, wav_gt, FS, use_wss=use_wss, use_utmos=use_utmos)
+                    if "wss" in perc:
+                        g_loss = g_loss + args.w_wss * perc["wss"].to(g_loss.device)
+                        parts["wss"] = float(perc["wss"].detach())
+                    if "utmos" in perc:
+                        g_loss = g_loss + args.w_utmos * perc["utmos"].to(g_loss.device)
+                        parts["utmos"] = float(perc["utmos"].detach())
 
-        opt_g.zero_grad(set_to_none=True)
-        g_loss.backward()
+            opt_g.zero_grad(set_to_none=True)
+            g_loss.backward()
+        finally:
+            for p in disc.parameters():
+                p.requires_grad_(True)
         torch.nn.utils.clip_grad_norm_(gen_params, 1.0)
         opt_g.step()
 

@@ -228,6 +228,75 @@ class ChotuV03Vocoder(nn.Module):
         bsz = dec_spk.shape[0]
         return self.voc_film(dec_spk).view(bsz, len(self.blocks), 2, self.dim)
 
+    def _synth_frames(
+        self,
+        f0_s: torch.Tensor,
+        p_start: torch.Tensor,
+        raw_r: torch.Tensor,
+        h48: torch.Tensor,
+        v_c: torch.Tensor,
+        mcep_80: torch.Tensor,
+        bap_80: torch.Tensor,
+        idx: torch.Tensor,
+    ) -> torch.Tensor:
+        two_pi = 2.0 * math.pi
+        omega = (two_pi / FS) * f0_s.unsqueeze(-1)
+        theta = p_start.unsqueeze(-1) + omega * self.win_n.view(1, 1, self.win_out)
+        k_nyq = torch.clamp(torch.floor((0.45 * FS) / f0_s), min=1.0).unsqueeze(-1)
+        r = 0.55 + 0.435 * torch.sigmoid(raw_r + 1.5)
+        r2 = r * r
+        rk = torch.pow(r, k_nyq)
+        cos_t = torch.cos(theta)
+        num = (
+            r * cos_t
+            - r2
+            - (rk * r) * torch.cos((k_nyq + 1.0) * theta)
+            + (rk * r2) * torch.cos(k_nyq * theta)
+        )
+        denom = 1.0 - 2.0 * r * cos_t + r2
+        rms = torch.sqrt(0.5 * r2 * (1.0 - rk * rk) / (1.0 - r2) + 1e-8)
+        v_scaled = v_c.unsqueeze(-1) / rms
+        h_frames = ((num / denom) * v_scaled) * self.w_sqrt.view(1, 1, self.win_out)
+        xh = torch.fft.rfft(h_frames, n=self.win_out, dim=-1)
+        xh_re, xh_im = xh.real, xh.imag
+
+        xn_re = self.noise_re[idx].unsqueeze(0)
+        xn_im = self.noise_im[idx].unsqueeze(0)
+        creak_g = 0.15 * torch.sigmoid(self.creak_head(h48)) * v_c.unsqueeze(-1)
+        xh_re = xh_re + creak_g * self.creak_re[idx].unsqueeze(0)
+        xh_im = xh_im + creak_g * self.creak_im[idx].unsqueeze(0)
+
+        raw = self.head2(h48)
+        nb = self.n_bins
+        g_re_d, g_im_d, log_n_d = raw[:, :, :nb], raw[:, :, nb : 2 * nb], raw[:, :, 2 * nb :]
+
+        mcep_proj = torch.matmul(mcep_80, self.phi_fused)
+        log_env = torch.clamp(mcep_proj[:, :, :nb], -12.0, 6.0)
+        phi_min = mcep_proj[:, :, nb:] * self.min_phase_scale
+        gate = torch.sigmoid(
+            (mcep_80[:, :, 0:1] - self.silence_gate_thresh) * self.silence_gate_slope
+        )
+        env_mag = torch.exp(log_env) * gate
+
+        g_re = env_mag * (1.0 + g_re_d)
+        g_im = env_mag * g_im_d
+        cp, sp = torch.cos(phi_min), torch.sin(phi_min)
+        g_re, g_im = g_re * cp - g_im * sp, g_re * sp + g_im * cp
+
+        aper = torch.clamp(torch.matmul(bap_80, self.bap_mat), 0.03, 1.0)
+        n_mag = (
+            env_mag
+            * (1.0 - v_c.unsqueeze(-1) * (1.0 - aper))
+            * torch.exp(torch.clamp(log_n_d, -4.0, 3.0))
+        )
+
+        y_re = xh_re * g_re - xh_im * g_im + xn_re * n_mag
+        y_im = xh_re * g_im + xh_im * g_re + xn_im * n_mag
+
+        return torch.fft.irfft(torch.complex(y_re, y_im), n=self.win_out, dim=-1) * (
+            self.w_sqrt.view(1, 1, self.win_out)
+        )
+
     def forward(
         self,
         log_f0_80: torch.Tensor,
@@ -272,64 +341,8 @@ class ChotuV03Vocoder(nn.Module):
         )
         p_start = p_start - two_pi * torch.floor(p_start / two_pi)
 
-        omega = (two_pi / FS) * f0_s.unsqueeze(-1)
-        theta = p_start.unsqueeze(-1) + omega * self.win_n.view(1, 1, self.win_out)
-        k_nyq = torch.clamp(torch.floor((0.45 * FS) / f0_s), min=1.0).unsqueeze(-1)
-        r = 0.55 + 0.435 * torch.sigmoid(raw_r + 1.5)
-        r2 = r * r
-        rk = torch.pow(r, k_nyq)
-        cos_t = torch.cos(theta)
-        num = (
-            r * cos_t
-            - r2
-            - (rk * r) * torch.cos((k_nyq + 1.0) * theta)
-            + (rk * r2) * torch.cos(k_nyq * theta)
-        )
-        denom = 1.0 - 2.0 * r * cos_t + r2
-        rms = torch.sqrt(0.5 * r2 * (1.0 - rk * rk) / (1.0 - r2) + 1e-8)
-        h_frames = ((num / denom) / rms) * (
-            v_c.unsqueeze(-1) * self.w_sqrt.view(1, 1, self.win_out)
-        )
-        xh = torch.fft.rfft(h_frames, n=self.win_out, dim=-1)
-        xh_re, xh_im = xh.real, xh.imag
-
         idx = (torch.arange(t_syn, device=log_f0_80.device) * 7) % 64
-        xn_re = self.noise_re[idx].unsqueeze(0)
-        xn_im = self.noise_im[idx].unsqueeze(0)
-        creak_g = 0.15 * torch.sigmoid(self.creak_head(h48)) * v_c.unsqueeze(-1)
-        xh_re = xh_re + creak_g * self.creak_re[idx].unsqueeze(0)
-        xh_im = xh_im + creak_g * self.creak_im[idx].unsqueeze(0)
-
-        raw = self.head2(h48)
-        nb = self.n_bins
-        g_re_d, g_im_d, log_n_d = raw[:, :, :nb], raw[:, :, nb : 2 * nb], raw[:, :, 2 * nb :]
-
-        mcep_proj = torch.matmul(mcep_80, self.phi_fused)
-        log_env = torch.clamp(mcep_proj[:, :, :nb], -12.0, 6.0)
-        phi_min = mcep_proj[:, :, nb:] * self.min_phase_scale
-        gate = torch.sigmoid(
-            (mcep_80[:, :, 0:1] - self.silence_gate_thresh) * self.silence_gate_slope
-        )
-        env_mag = torch.exp(log_env) * gate
-
-        g_re = env_mag * (1.0 + g_re_d)
-        g_im = env_mag * g_im_d
-        cp, sp = torch.cos(phi_min), torch.sin(phi_min)
-        g_re, g_im = g_re * cp - g_im * sp, g_re * sp + g_im * cp
-
-        aper = torch.clamp(torch.matmul(bap_80, self.bap_mat), 0.03, 1.0)
-        n_mag = (
-            env_mag
-            * (1.0 - v_c.unsqueeze(-1) * (1.0 - aper))
-            * torch.exp(torch.clamp(log_n_d, -4.0, 3.0))
-        )
-
-        y_re = xh_re * g_re - xh_im * g_im + xn_re * n_mag
-        y_im = xh_re * g_im + xh_im * g_re + xn_im * n_mag
-
-        y_frames = torch.fft.irfft(torch.complex(y_re, y_im), n=self.win_out, dim=-1) * (
-            self.w_sqrt.view(1, 1, self.win_out)
-        )
+        y_frames = self._synth_frames(f0_s, p_start, raw_r, h48, v_c, mcep_80, bap_80, idx)
         prev_tails = torch.cat(
             [
                 torch.zeros((bsz, 1, self.ola_tail), device=log_f0_80.device, dtype=log_f0_80.dtype),
@@ -375,13 +388,7 @@ class ChotuV03Vocoder(nn.Module):
 
         s_cat = torch.cat([stem_buf, feat, next_x80], dim=2)
         new_stem_buf = s_cat[:, :, -(self.stem_pad_left + self.la) : -self.la]
-        s_t = s_cat.transpose(1, 2)
-        s_unfold = torch.cat(
-            [s_t[:, 0:-4, :], s_t[:, 1:-3, :], s_t[:, 2:-2, :], s_t[:, 3:-1, :], s_t[:, 4:, :]],
-            dim=2,
-        )
-        w_stem = self.stem[0].weight.permute(0, 2, 1).reshape(self.dim, self.in_dim * 5)
-        h = self.stem[1](F.linear(s_unfold, w_stem, self.stem[0].bias).transpose(1, 2))
+        h = self.stem[1](self.stem[0](s_cat))
 
         film = self._film(dec_spk)
         new_bufs = []
@@ -411,68 +418,12 @@ class ChotuV03Vocoder(nn.Module):
         p_start = p_start - two_pi * torch.floor(p_start / two_pi)
         new_phase = p_end[:, -1] - two_pi * torch.floor(p_end[:, -1] / two_pi)
 
-        omega = (two_pi / FS) * f0_s.unsqueeze(-1)
-        theta = p_start.unsqueeze(-1) + omega * self.win_n.view(1, 1, self.win_out)
-        k_nyq = torch.clamp(torch.floor((0.45 * FS) / f0_s), min=1.0).unsqueeze(-1)
-        r = 0.55 + 0.435 * torch.sigmoid(raw_r + 1.5)
-        r2 = r * r
-        rk = torch.pow(r, k_nyq)
-        cos_t = torch.cos(theta)
-        num = (
-            r * cos_t
-            - r2
-            - (rk * r) * torch.cos((k_nyq + 1.0) * theta)
-            + (rk * r2) * torch.cos(k_nyq * theta)
-        )
-        denom = 1.0 - 2.0 * r * cos_t + r2
-        rms = torch.sqrt(0.5 * r2 * (1.0 - rk * rk) / (1.0 - r2) + 1e-8)
-        h_frames = ((num / denom) / rms) * (
-            v_c.unsqueeze(-1) * self.w_sqrt.view(1, 1, self.win_out)
-        )
-        xh = torch.fft.rfft(h_frames, n=self.win_out, dim=-1)
-        xh_re, xh_im = xh.real, xh.imag
-
         base_idx = (
             noise_pos[0] + torch.arange(t_syn, device=log_f0_80.device, dtype=torch.long)
         ) * 7
         idx = base_idx % 64
         new_noise_pos = noise_pos + torch.tensor([t_syn], device=noise_pos.device, dtype=torch.int64)
-        xn_re = self.noise_re[idx].unsqueeze(0)
-        xn_im = self.noise_im[idx].unsqueeze(0)
-        creak_g = 0.15 * torch.sigmoid(self.creak_head(h48)) * v_c.unsqueeze(-1)
-        xh_re = xh_re + creak_g * self.creak_re[idx].unsqueeze(0)
-        xh_im = xh_im + creak_g * self.creak_im[idx].unsqueeze(0)
-
-        raw = self.head2(h48)
-        nb = self.n_bins
-        g_re_d, g_im_d, log_n_d = raw[:, :, :nb], raw[:, :, nb : 2 * nb], raw[:, :, 2 * nb :]
-
-        mcep_proj = torch.matmul(mcep_80, self.phi_fused)
-        log_env = torch.clamp(mcep_proj[:, :, :nb], -12.0, 6.0)
-        phi_min = mcep_proj[:, :, nb:] * self.min_phase_scale
-        gate = torch.sigmoid(
-            (mcep_80[:, :, 0:1] - self.silence_gate_thresh) * self.silence_gate_slope
-        )
-        env_mag = torch.exp(log_env) * gate
-
-        g_re = env_mag * (1.0 + g_re_d)
-        g_im = env_mag * g_im_d
-        cp, sp = torch.cos(phi_min), torch.sin(phi_min)
-        g_re, g_im = g_re * cp - g_im * sp, g_re * sp + g_im * cp
-
-        aper = torch.clamp(torch.matmul(bap_80, self.bap_mat), 0.03, 1.0)
-        n_mag = (
-            env_mag
-            * (1.0 - v_c.unsqueeze(-1) * (1.0 - aper))
-            * torch.exp(torch.clamp(log_n_d, -4.0, 3.0))
-        )
-
-        y_re = xh_re * g_re - xh_im * g_im + xn_re * n_mag
-        y_im = xh_re * g_im + xh_im * g_re + xn_im * n_mag
-
-        y_frames = torch.fft.irfft(torch.complex(y_re, y_im), n=self.win_out, dim=-1) * (
-            self.w_sqrt.view(1, 1, self.win_out)
-        )
+        y_frames = self._synth_frames(f0_s, p_start, raw_r, h48, v_c, mcep_80, bap_80, idx)
         prev_tails = torch.cat([ola_tail.unsqueeze(1), y_frames[:, :-1, self.hop_out :]], dim=1)
         new_ola_tail = y_frames[:, -1, self.hop_out :]
         out = torch.cat(

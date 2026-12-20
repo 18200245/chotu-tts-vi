@@ -120,6 +120,12 @@ def _build_parser() -> argparse.ArgumentParser:
             help="Device for torch backend (auto/cpu/cuda/mps; auto picks cuda, then mps, else cpu)",
         )
         sp.add_argument(
+            "--threads",
+            type=int,
+            default=1,
+            help="CPU thread count for torch backend (default: 1 on CPU)",
+        )
+        sp.add_argument(
             "--log",
             choices=LOG_MODES,
             default="default",
@@ -188,7 +194,12 @@ def _load_backend(args: argparse.Namespace):
 
         model_path = get_pt_model_path()
         device = _resolve_device(args.device)
-        return backend, TorchBackend(model_path=str(model_path), device=device, sample_rate=SAMPLE_RATE)
+        return backend, TorchBackend(
+            model_path=str(model_path),
+            device=device,
+            sample_rate=SAMPLE_RATE,
+            num_threads=args.threads,
+        )
     raise ValueError(f"Unknown backend: {backend}")
 
 
