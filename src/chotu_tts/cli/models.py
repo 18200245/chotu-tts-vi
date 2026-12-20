@@ -4,6 +4,6 @@ Model definitions live in the repo-level `models/` package (shared with
 training). This module keeps imports stable from inside `cli`.
 """
 
-from models.v03 import ChotuV03Predictor, ChotuV03Vocoder
+from chotu_tts.models.v03 import ChotuV03Predictor, ChotuV03Vocoder
 
 __all__ = ["ChotuV03Predictor", "ChotuV03Vocoder"]

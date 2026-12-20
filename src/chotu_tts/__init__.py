@@ -1,0 +1,36 @@
+"""Chotu-TTS: small, fast, streaming text-to-speech."""
+
+from __future__ import annotations
+
+__version__ = "0.3.0"
+
+from .cli.hub import (
+    get_config_path,
+    get_onnx_model_path,
+    get_pt_model_path,
+    get_vocab_path,
+    get_voice_path,
+)
+
+__all__ = [
+    "__version__",
+    "OnnxBackend",
+    "TorchBackend",
+    "get_config_path",
+    "get_onnx_model_path",
+    "get_pt_model_path",
+    "get_vocab_path",
+    "get_voice_path",
+]
+
+
+def __getattr__(name: str):
+    if name == "OnnxBackend":
+        from .inference.onnx import OnnxBackend
+
+        return OnnxBackend
+    if name == "TorchBackend":
+        from .inference.torch import TorchBackend
+
+        return TorchBackend
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

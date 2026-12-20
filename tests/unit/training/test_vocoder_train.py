@@ -217,7 +217,7 @@ def test_perceptual_loss_every_n_steps(tmp_path, monkeypatch):
 def test_stage3_voice_table_init(tmp_path, monkeypatch):
     manifest = _make_manifest(tmp_path, 1)
     out = tmp_path / "run"
-    from models.v03 import ChotuV03Vocoder
+    from chotu_tts.models.v03 import ChotuV03Vocoder
 
     voc_sd = ChotuV03Vocoder().state_dict()
     spk_w = torch.ones(8, 128)
@@ -286,7 +286,7 @@ def test_stage3_vocoder_lr_multiplier(tmp_path, monkeypatch):
 def test_stage3_no_init_voice_table(tmp_path, monkeypatch):
     manifest = _make_manifest(tmp_path, 1)
     out = tmp_path / "run"
-    from models.v03 import ChotuV03Vocoder
+    from chotu_tts.models.v03 import ChotuV03Vocoder
 
     init_ck = tmp_path / "s3.pt"
     torch.save(

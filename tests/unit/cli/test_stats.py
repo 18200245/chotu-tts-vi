@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from cli._cli import RunStats
+from chotu_tts.cli._cli import RunStats
 
 
 def test_stats_measures_audio_and_rtf():

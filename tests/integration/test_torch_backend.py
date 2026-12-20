@@ -5,8 +5,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from inference.torch import TorchBackend
-from cli.hub import get_pt_model_path
+from chotu_tts.inference.torch import TorchBackend
+from chotu_tts.cli.hub import get_pt_model_path
 
 
 @pytest.fixture(scope="module")

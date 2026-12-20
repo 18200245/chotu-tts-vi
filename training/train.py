@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from models.v03 import ChotuV03Predictor, ChotuV03Vocoder
+from chotu_tts.models.v03 import ChotuV03Predictor, ChotuV03Vocoder
 from training.config import TrainConfig, lr_scale
 from training.dataset import HOP_80HZ, build_batch, build_vocoder_batch, load_manifest
 from training.eval import audio_metrics, duration_eval

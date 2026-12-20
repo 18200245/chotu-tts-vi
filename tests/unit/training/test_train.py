@@ -179,7 +179,7 @@ TINY_PRED = {
 
 
 def test_stage1_scope_head_freezes_all_but_dur_head():
-    from models.v03 import ChotuV03Predictor
+    from chotu_tts.models.v03 import ChotuV03Predictor
 
     model = ChotuV03Predictor(TINY_PRED)
     trainable = train_mod._apply_stage_freezing(model, 1, "head")
@@ -189,7 +189,7 @@ def test_stage1_scope_head_freezes_all_but_dur_head():
 
 
 def test_stage1_scope_encoder_trains_duration_path():
-    from models.v03 import ChotuV03Predictor
+    from chotu_tts.models.v03 import ChotuV03Predictor
 
     model = ChotuV03Predictor(TINY_PRED)
     trainable = train_mod._apply_stage_freezing(model, 1, "encoder")
@@ -199,7 +199,7 @@ def test_stage1_scope_encoder_trains_duration_path():
 
 
 def test_stage2_trains_predictor_decoder_path():
-    from models.v03 import ChotuV03Predictor
+    from chotu_tts.models.v03 import ChotuV03Predictor
 
     model = ChotuV03Predictor(TINY_PRED)
     trainable = train_mod._apply_stage_freezing(model, 2)
@@ -209,7 +209,7 @@ def test_stage2_trains_predictor_decoder_path():
 
 
 def test_stage3_freezes_voice_table_only():
-    from models.v03 import ChotuV03Predictor
+    from chotu_tts.models.v03 import ChotuV03Predictor
 
     model = ChotuV03Predictor(TINY_PRED)
     trainable = train_mod._apply_stage_freezing(model, 3)

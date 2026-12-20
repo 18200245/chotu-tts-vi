@@ -18,9 +18,9 @@ from pathlib import Path
 import soundfile as sf
 import torch
 
-from cli.hub import get_vocab_path
-from cli.textnorm import text_to_phoneme_ids
-from models.v03 import ChotuV03Predictor, ChotuV03Vocoder
+from chotu_tts.cli.hub import get_vocab_path
+from chotu_tts.cli.textnorm import text_to_phoneme_ids
+from chotu_tts.models.v03 import ChotuV03Predictor, ChotuV03Vocoder
 
 TEXT = "Hello, this is Chotu speaking from a training checkpoint."
 VOICE = "af_heart"

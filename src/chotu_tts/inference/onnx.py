@@ -6,9 +6,9 @@ from typing import Iterable, Iterator
 import numpy as np
 
 from .base import Backend
-from cli.config import SAMPLE_RATE
-from cli.textnorm import text_to_phoneme_ids
-from cli.voices import load_voice
+from chotu_tts.cli.config import SAMPLE_RATE
+from chotu_tts.cli.textnorm import text_to_phoneme_ids
+from chotu_tts.cli.voices import load_voice
 
 _FIXED_INPUTS = {"phoneme_chunk", "voice_vec", "commit_len"}
 

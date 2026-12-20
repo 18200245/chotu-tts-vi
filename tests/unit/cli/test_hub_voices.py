@@ -3,9 +3,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from cli.config import ONNX_FILES
-from cli.hub import resolve_onnx_name, resolve_voice_file
-from cli.voices import blend_voices, load_voice
+from chotu_tts.cli.config import ONNX_FILES
+from chotu_tts.cli.hub import resolve_onnx_name, resolve_voice_file
+from chotu_tts.cli.voices import blend_voices, load_voice
 
 
 def test_resolve_onnx_name():
@@ -22,7 +22,7 @@ def test_resolve_voice_file():
 
 
 def test_fetch_file_mocked(tmp_path, monkeypatch):
-    import cli.hub as hub
+    import chotu_tts.cli.hub as hub
 
     calls = {}
 

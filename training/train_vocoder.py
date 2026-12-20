@@ -25,7 +25,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from models.v03 import ChotuV03Predictor, ChotuV03Vocoder
+from chotu_tts.models.v03 import ChotuV03Predictor, ChotuV03Vocoder
 from training.config import TrainConfig, lr_scale
 from training.dataset import HOP_80HZ, build_vocoder_batch, load_manifest
 from training.discriminators import (

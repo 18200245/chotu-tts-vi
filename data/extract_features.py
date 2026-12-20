@@ -92,8 +92,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=0)
     args = ap.parse_args(argv)
 
-    from cli.hub import get_vocab_path
-    from cli.textnorm import text_to_phoneme_ids
+    from chotu_tts.cli.hub import get_vocab_path
+    from chotu_tts.cli.textnorm import text_to_phoneme_ids
 
     manifest = Path(args.manifest)
     out_dir = Path(args.out_dir)

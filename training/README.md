@@ -1,10 +1,8 @@
 # Chotu-TTS Training (v0.3)
 
-Training code for the Chotu-TTS v0.3 predictor. **Not shipped in the pip wheel** — this
-lives in the repo only. The package (`chotu_tts`) ships inference only; model
-definitions are shared from the top-level `models/` package.
+Training code for Chotu-TTS v0.3. Lives in the repo only (**not shipped** in the `chotu-tts` wheel). Shared model definitions live in `src/chotu_tts/models/`.
 
-## Data contract
+## Data Contract
 
 `--manifest` is a JSONL file, one row per sample:
 
@@ -12,103 +10,125 @@ definitions are shared from the top-level `models/` package.
 {"id": "000001", "text": "Hello world.", "audio_path": "wavs/000001.wav", "feat_path": "feats/000001.npz", "spk_id": 1}
 ```
 
-Each `feat_path` is an `.npz` produced by `data/extract_features.py`:
+Each `.npz` is produced by [`data/extract_features.py`](../data/README.md):
 
-| key | dtype | shape | meaning |
+| Key | Dtype | Shape | Meaning |
 |---|---|---|---|
-| `ids` | int64 | [P] | phoneme ids |
-| `spk_id` | int | scalar | speaker/voice index |
-| `durs` | int64 | [P] | duration in 80 Hz frames per phoneme |
-| `mcep` | float32 | [T, 48] | mel-cepstrum |
-| `bap` | float32 | [T, 5] | aperiodicity bands |
-| `log_f0` | float32 | [T] | log F0 |
-| `voicing` | float32 | [T] | voicing probability |
-| `energy` | float32 | [T] | log-RMS energy |
+| `ids` | `int64` | `[P]` | Phoneme IDs |
+| `spk_id` | `int` | scalar | Speaker / voice index |
+| `durs` | `int64` | `[P]` | Duration in 80 Hz frames per phoneme |
+| `mcep` | `float32` | `[T, 48]` | Mel-cepstrum |
+| `bap` | `float32` | `[T, 5]` | Aperiodicity bands |
+| `log_f0` | `float32` | `[T]` | Log F0 |
+| `voicing` | `float32` | `[T]` | Voicing probability |
+| `energy` | `float32` | `[T]` | Log-RMS energy |
 
-## Training stages (v0.3 recipe)
+## 3-Stage Training Recipe
 
-| Stage | Script | What trains | Frozen |
+| Stage | Script | Trains | Frozen |
 |---|---|---|---|
-| 1 | `training/train.py --stage 1` | duration path: `emb`, `voice_table`, `encoder`, `dur_head` | decoder path |
-| 2 | `training/train.py --stage 2` | predictor decoder path: `dec_in`, `dec_spk_proj`, `dec_film`, `decoder`, `out_head` | `emb`, `encoder`, `dur_head`, `voice_table` |
-| 3 | `training/train_vocoder.py --stage 3` | predictor + vocoder end-to-end | nothing |
+| **1** | `training/train.py --stage 1` | Duration path (`emb`, `voice_table`, `encoder`, `dur_head`; or `--stage1-scope head`) | Decoder path |
+| **2** | `training/train.py --stage 2` | Decoder path (`dec_in`, `dec_spk_proj`, `dec_film`, `decoder`, `out_head`) | Duration path + `voice_table` |
+| **3** | `training/train_vocoder.py --stage 3` | Predictor + vocoder end-to-end | Nothing |
+
+> `training/train.py --stage 3` is also available as a legacy full-predictor mode (trains the whole predictor except `voice_table`).
+
+### Commands
+
+Use `--device cuda` on GPU or `--device cpu` on CPU (`--disc-size small` reduces discriminator memory on small machines).
 
 ```bash
-# Stage 1: duration path, validation reports MAE / Pearson r / total ratio vs GT
-.venv/Scripts/python.exe training/train.py --manifest out/manifest_with_feats.jsonl \
-  --out-dir runs/v03_s1 --stage 1 --dur-loss mse
+# Stage 1: duration path
+uv run python training/train.py \
+  --manifest out/data/manifest_with_feats.jsonl \
+  --out-dir runs/v03_s1 \
+  --stage 1 --dur-loss mse --steps 1000 --device cpu
 
-# Stage 2: predictor decoder path, resumed from stage 1
-.venv/Scripts/python.exe training/train.py --manifest out/manifest_with_feats.jsonl \
-  --out-dir runs/v03_s2 --stage 2 --steps 2000 --resume runs/v03_s1/checkpoints/v03_s1_latest.pt
+# Stage 2: predictor decoder path (resumed from stage 1)
+uv run python training/train.py \
+  --manifest out/data/manifest_with_feats.jsonl \
+  --out-dir runs/v03_s2 \
+  --stage 2 --steps 2000 \
+  --resume runs/v03_s1/checkpoints/v03_s1_latest.pt \
+  --device cpu
 
-# Stage 3: end-to-end with WSS + UTMOS
-.venv/Scripts/python.exe training/train_vocoder.py --manifest out/manifest_with_feats.jsonl \
-  --out-dir runs/v03_s3 --stage 3 \
+# Stage 3: end-to-end predictor + vocoder with optional WSS + UTMOS
+uv run python training/train_vocoder.py \
+  --manifest out/data/manifest_with_feats.jsonl \
+  --out-dir runs/v03_s3 \
+  --stage 3 \
   --init-predictor runs/v03_s2/checkpoints/v03_s2_latest.pt \
-  --w-wss 2.0 --wss-every 4 --w-utmos 1.0 --utmos-every 4 --eval-wss --eval-utmos
+  --w-wss 2.0 --wss-every 4 \
+  --w-utmos 1.0 --utmos-every 4 \
+  --eval-wss --eval-utmos \
+  --device cpu
 ```
 
-Perceptual losses (`training/perceptual.py`, lazy and optional):
-- **WSS** = `1 - cosine(WeSpeaker(fake), WeSpeaker(real))`, ResNet34/TSTP ported
-  from WeSpeaker (Apache-2.0), checkpoint `Wespeaker/wespeaker-voxceleb-resnet34-LM`.
-- **UTMOS** = `-mean(MOS(fake))` from `tarepan/SpeechMOS` (`utmos22_strong`).
+> `--steps` is the **total** step count. When resuming from a checkpoint at step 1000, pass `--steps 2000` to run 1000 more steps. You can also bound runs by wall-clock time with `--max-minutes`.
 
-## Held-out eval
+### Optional Perceptual Losses (`training/perceptual.py`)
 
-Records go to `<out-dir>/eval_log.jsonl`:
+Loaded lazily only when enabled:
+
+- **WSS** = `1 - cosine(WeSpeaker(fake), WeSpeaker(real))` using ResNet34/TSTP (`Wespeaker/wespeaker-voxceleb-resnet34-LM`).
+- **UTMOS** = `-mean(MOS(fake))` using `tarepan/SpeechMOS` (`utmos22_strong`).
+
+## Held-Out Eval
+
+Records are appended to `<out-dir>/eval_log.jsonl`:
 
 | Stage | Metrics |
 |---|---|
-| 1 | duration `mae` / Pearson `r` / total `ratio` vs GT alignment |
-| 2 | loss terms + duration metrics; with `--eval-vocoder <ckpt>` also `mel_sim`, `wss_sim`, `utmos` on synthesized audio |
-| 3 | `mel_sim`, `wss_sim`, `utmos` + duration metrics |
+| 1 | Duration `mae`, Pearson `r`, total `ratio` vs ground-truth alignment |
+| 2 | Loss terms + duration metrics |
+| 3 (predictor legacy) | Same as stage 2; add `--eval-vocoder <ckpt>` for `mel_sim`, `wss_sim`, `utmos` |
+| 3 (E2E) | `mel_sim`, `wss_sim`, `utmos`, and duration metrics |
 
-`wss_sim = 1 - WSS loss` (1 = same speaker), `utmos` is the predicted MOS.
+`wss_sim = 1 - WSS loss` (`1.0` = same speaker). `utmos` is predicted MOS.
 
-## Run
+## Outputs
 
-```bash
-# From the repo root, repo venv:
-.venv/Scripts/python.exe training/train.py \
-  --manifest out/manifest.jsonl \
-  --out-dir runs/v03_s3 \
-  --steps 1000 --batch-size 2 --crop-frames 96 --lr 1e-4
-
-# Resume
-.venv/Scripts/python.exe training/train.py \
-  --manifest out/manifest.jsonl --out-dir runs/v03_s3 \
-  --steps 2000 --resume runs/v03_s3/checkpoints/v03_s3_latest.pt
-```
-
-Outputs:
-
-```
+```text
 runs/v03_s3/
   train_log.jsonl
+  eval_log.jsonl
   checkpoints/
     v03_s3_step100.pt ...
     v03_s3_latest.pt
 ```
 
-Checkpoints contain the model config, state dict, optimizer state and step, so
-they can be resumed or exported for inference.
+Checkpoints store model config, weights, optimizer state, and step count for resuming or export.
+
+## Helper Scripts
+
+Located in `scripts/`:
+
+| Script | Usage |
+|---|---|
+| `scripts/run_short.sh` | Runs the full 3-stage pipeline end-to-end and generates sample WAVs. Example: `MANIFEST=out/data/manifest_with_feats.jsonl OUT_DIR=runs/short bash scripts/run_short.sh` |
+| `scripts/run_overnight.sh` | Time-budgeted overnight 3-stage CPU chain (`BUDGET_S1=120 BUDGET_S2=60 BUDGET_S3=360` minutes by default). Example: `MANIFEST=out/data/manifest_with_feats.jsonl OUT_DIR=runs/overnight bash scripts/run_overnight.sh` |
+| `scripts/sample_checkpoints.py` | Synthesizes one sample WAV per stage checkpoint for quick listening checks. Example: `uv run python scripts/sample_checkpoints.py --run-dir runs/short --out-dir runs/short/samples` |
+
+Override defaults with env vars like `PY`, `STEPS`, `BATCH`, `CROP`, `E2E_BATCH`, `E2E_CROP`, `INIT_VOC`, `OMP_NUM_THREADS`.
 
 ## Layout
 
-```
+```text
 training/
-  config.py          # TrainConfig dataclass + loss weights + stage
-  dataset.py         # manifest + npz loading, aligned feature/wav crops, p->f expansion
-  losses.py          # duration (MSE/L1) + metrics, mcep, lf0/energy delta+std, bap/voicing BCE
-  train.py           # predictor: stages 1/3, CLI entrypoint, train loop, val, save/resume
-  discriminators.py  # MPD + MRD (HiFi-GAN style) + hinge/FM losses
-  perceptual.py      # optional WSS (WeSpeaker) + UTMOS losses
-  train_vocoder.py   # vocoder/E2E: stages 2/4, CLI entrypoint, train loop, save/resume
+  config.py          # TrainConfig dataclass, loss weights, and stage settings
+  dataset.py         # Manifest + npz loader, aligned feature/wav crops, p->f expansion
+  losses.py          # Duration (MSE/L1) + metrics, mcep, lf0/energy, bap/voicing BCE
+  train.py           # Predictor trainer (stages 1, 2, and legacy 3)
+  train_vocoder.py   # End-to-end trainer (stage 3: predictor + vocoder)
+  discriminators.py  # MPD + MRD discriminators (HiFi-GAN style) + hinge/FM losses
+  perceptual.py      # Optional lazy WSS (WeSpeaker) + UTMOS losses
+  eval.py            # Held-out evaluation helpers
 ```
 
 ## Tests
 
-`tests/unit/training/` covers manifest loading, frame mapping, batch/crop alignment,
-loss finiteness and masking, duration metrics, stage freezing, and smoke runs for
-stages 1, 2 and 4 on synthetic data.
+`tests/unit/training/` covers manifest loading, frame mapping, batch/crop alignment, loss finiteness/masking, duration metrics, stage freezing, and synthetic smoke runs.
+
+```bash
+uv run pytest tests/unit/training/ -q
+```

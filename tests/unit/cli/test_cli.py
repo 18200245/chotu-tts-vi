@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from cli._cli import _build_parser, _pick_backend, main
+from chotu_tts.cli._cli import _build_parser, _pick_backend, main
 
 
 def test_parser_requires_command():
@@ -67,7 +67,7 @@ def test_auto_backend_prefers_onnx():
 
 
 def test_config_consistency():
-    from cli.config import (
+    from chotu_tts.cli.config import (
         DEFAULT_PT_FILE,
         DEFAULT_VOICE,
         ONNX_FILES,
@@ -87,10 +87,10 @@ def test_config_consistency():
 def test_package_metadata():
     import importlib.metadata
 
-    import cli
+    import chotu_tts.cli as cli
 
     assert cli.__version__ == "0.3.0"
     eps = importlib.metadata.entry_points()
     console = [e for e in eps.select(group="console_scripts") if e.name == "chotu-tts"]
     assert console, "console script 'chotu-tts' not installed"
-    assert console[0].value == "cli:main"
+    assert console[0].value == "chotu_tts.cli:main"

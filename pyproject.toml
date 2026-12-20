@@ -38,15 +38,16 @@ all = [
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
 [project.scripts]
-chotu-tts = "cli:main"
+chotu-tts = "chotu_tts.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/KingNish/chotu-tts"
-Repository = "https://github.com/KingNish/chotu-tts"
+Homepage = "https://github.com/KingNish24/chotu-tts"
+Repository = "https://github.com/KingNish24/chotu-tts"
 HuggingFace = "https://huggingface.co/KingNish/Chotu-TTS-v0.3"
+Demo = "https://huggingface.co/spaces/KingNish/Chotu-TTS"
 
 [tool.hatch.build.targets.wheel]
-packages = ["cli", "inference", "models"]
+packages = ["src/chotu_tts"]
 
 [tool.ruff]
 line-length = 100
@@ -57,4 +58,4 @@ markers = [
   "integration: tests that hit the Hugging Face Hub or run the ONNX model",
 ]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "src"]

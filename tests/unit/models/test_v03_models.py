@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from models.v03 import ChotuV03Predictor, ChotuV03Vocoder
+from chotu_tts.models.v03 import ChotuV03Predictor, ChotuV03Vocoder
 
 TINY_PRED = {
     "enc_dim": 16,
@@ -90,7 +90,7 @@ def test_vocoder_forward_shape():
 
 def _dense_ref_block_forward(block, x: torch.Tensor, mask: torch.Tensor | None, film: torch.Tensor | None):
     """Reference dense sliding-window XSA-SWA forward for exact parity checks."""
-    from models.v03.predictor import apply_rope
+    from chotu_tts.models.v03.predictor import apply_rope
 
     bsz, seq_len, _ = x.shape
     device = x.device
