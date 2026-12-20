@@ -70,6 +70,9 @@ def _load_kokoro(voice: str, lang_code: str = "a"):
     return KPipeline(lang_code=lang_code)
 
 
+_DEFAULT_LOAD_KOKORO = _load_kokoro
+
+
 def _synthesize(
     pipe,
     text: str,
@@ -199,6 +202,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="Append to metadata.jsonl instead of overwriting (chunked runs)")
     ap.add_argument("--workers", type=int, default=1,
                     help="Parallel Kokoro worker processes (each loads its own model copy)")
+    ap.add_argument("--batch-size", type=int, default=8,
+                    help="True batch size per model load")
+    ap.add_argument("--device", default="auto",
+                    help="Device spec: auto, cpu, cuda, cuda:0,cuda:1, or cpu,cuda:0")
+    ap.add_argument("--dtype", choices=["fp32", "bf16", "fp16"], default="fp32",
+                    help="Inference dtype (fp16 falls back to fp32 on CPU)")
+    ap.add_argument("--io-workers", type=int, default=2,
+                    help="Background threads for async WAV writes")
     ap.add_argument("--dry-run", action="store_true", help="Write metadata only (no Kokoro/audio). Useful for testing pipeline.")
     args = ap.parse_args(argv)
 
@@ -222,16 +233,68 @@ def main(argv: list[str] | None = None) -> int:
     if in_path.resolve() != dst.resolve():
         shutil.copy2(in_path, dst)
 
-    use_workers = args.workers > 1 and not args.dry_run
-    pipe = None
-    if not args.dry_run and not use_workers:
-        pipe = _load_kokoro(args.voice, lang_code=args.lang_code)
-
     pbar = None if args.dry_run else _make_pbar(len(texts))
     meta_path = out_dir / "metadata.jsonl"
     mode = "a" if args.append else "w"
 
-    if use_workers:
+    if args.dry_run:
+        with meta_path.open(mode, encoding="utf-8") as mf:
+            for i, text in enumerate(texts, start=1):
+                sample_id = f"{args.offset + i:06d}"
+                voice = voice_for(i)
+                row = {
+                    "id": sample_id,
+                    "text": text,
+                    "voice": voice,
+                    "lang_code": args.lang_code,
+                    "speed": args.speed,
+                    "wav": None,
+                    "sample_rate": args.sample_rate,
+                    "duration_s": None,
+                    "phonemes": None,
+                    "durations": None,
+                    "pred_dur": None,
+                    "dry_run": True,
+                }
+                mf.write(json.dumps(row, ensure_ascii=False) + "\n")
+                print(f"[dry-run] {sample_id} {text[:60]}")
+    elif _load_kokoro is _DEFAULT_LOAD_KOKORO:
+        try:
+            from data.kokoro_batch import parse_devices, run_batched_generation
+        except ImportError:
+            from kokoro_batch import parse_devices, run_batched_generation
+
+        jobs = [(i, text, voice_for(i)) for i, text in enumerate(texts, start=1)]
+        devices = parse_devices(args.device)
+        completed = 0
+
+        with meta_path.open(mode, encoding="utf-8") as mf:
+            def _on_row(row: dict[str, Any]) -> None:
+                mf.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+            def _on_progress(n: int) -> None:
+                nonlocal completed
+                completed += n
+                if pbar is not None:
+                    pbar.update(n)
+                    pbar.set_postfix(completed=completed, remaining=max(0, len(jobs) - completed))
+
+            run_batched_generation(
+                jobs,
+                out_dir=out_dir,
+                lang_code=args.lang_code,
+                sample_rate=args.sample_rate,
+                speed=args.speed,
+                offset=args.offset,
+                batch_size=args.batch_size,
+                devices=devices,
+                dtype=args.dtype,
+                io_workers=args.io_workers,
+                workers=args.workers,
+                on_progress=_on_progress,
+                on_row=_on_row,
+            )
+    elif args.workers > 1:
         import multiprocessing as mp
 
         jobs = [(i, text, voice_for(i)) for i, text in enumerate(texts, start=1)]
@@ -255,31 +318,13 @@ def main(argv: list[str] | None = None) -> int:
                     pbar.set_postfix(completed=i, queued=f"{lo}-{hi}", remaining=len(jobs) - i)
                     pbar.update(1)
     else:
+        pipe = _load_kokoro(args.voice, lang_code=args.lang_code)
         with meta_path.open(mode, encoding="utf-8") as mf:
             for i, text in enumerate(texts, start=1):
                 sample_id = f"{args.offset + i:06d}"
                 voice = voice_for(i)
                 if pbar is not None:
                     pbar.set_postfix(completed=i - 1, queued=sample_id, remaining=len(texts) - i)
-
-                if args.dry_run:
-                    row = {
-                        "id": sample_id,
-                        "text": text,
-                        "voice": voice,
-                        "lang_code": args.lang_code,
-                        "speed": args.speed,
-                        "wav": None,
-                        "sample_rate": args.sample_rate,
-                        "duration_s": None,
-                        "phonemes": None,
-                        "durations": None,
-                        "pred_dur": None,
-                        "dry_run": True,
-                    }
-                    mf.write(json.dumps(row, ensure_ascii=False) + "\n")
-                    print(f"[dry-run] {sample_id} {text[:60]}")
-                    continue
 
                 row = _synthesize(
                     pipe, text, voice, args.speed, args.sample_rate,
