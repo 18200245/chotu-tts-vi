@@ -452,7 +452,6 @@ wheels = [
 
 [[package]]
 name = "chotu-tts"
-version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "huggingface-hub" },
@@ -520,7 +519,7 @@ requires-dist = [
     { name = "torch", marker = "extra == 'torch'", specifier = ">=2.2" },
     { name = "tqdm", marker = "extra == 'data'", specifier = ">=4.66" },
 ]
-provides-extras = ["onnx", "torch", "play", "data", "all", "dev"]
+provides-extras = ["all", "data", "dev", "onnx", "play", "torch"]
 
 [[package]]
 name = "click"

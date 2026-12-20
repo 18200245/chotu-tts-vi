@@ -1,6 +1,6 @@
 """Chotu-TTS: small, fast, streaming text-to-speech."""
 
-__version__ = "0.3.0"
+from .._version import __version__
 
 from ._cli import main  # noqa: E402
 

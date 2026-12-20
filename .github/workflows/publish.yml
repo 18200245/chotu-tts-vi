@@ -5,6 +5,21 @@ on:
     tags:
       - "v*.*.*"
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to publish (tag, branch or SHA). Defaults to the current ref."
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to publish (tag, branch or SHA)."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
 
 jobs:
   build-and-publish:
@@ -13,13 +28,29 @@ jobs:
     environment:
       name: pypi
       url: https://pypi.org/p/chotu-tts
-    permissions:
-      id-token: write
-      contents: read
 
     steps:
+      - name: Resolve ref and tag
+        id: ref
+        shell: bash
+        env:
+          REQUESTED_REF: ${{ inputs.ref }}
+        run: |
+          REF="${REQUESTED_REF:-${{ github.ref }}}"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          case "$REF" in
+            refs/tags/v*) TAG="${REF#refs/tags/}" ;;
+            v[0-9]*) TAG="$REF" ;;
+            *) TAG="" ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Publishing from ref: $REF (tag: ${TAG:-none})"
+
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
+          fetch-depth: 0
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -29,16 +60,18 @@ jobs:
       - name: Set up Python
         run: uv python install 3.11
 
-      - name: Verify tag matches pyproject.toml version
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Verify tag matches package version
+        if: steps.ref.outputs.tag != ''
         shell: bash
+        env:
+          TAG: ${{ steps.ref.outputs.tag }}
         run: |
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          PKG_VERSION=$(uv run --no-project python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
-          echo "Tag version: $TAG_VERSION"
+          TAG_VERSION="${TAG#v}"
+          PKG_VERSION=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/chotu_tts/_version.py)
+          echo "Tag version: v$TAG_VERSION"
           echo "Package version: $PKG_VERSION"
           if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
-            echo "::error::Git tag v$TAG_VERSION does not match pyproject.toml version $PKG_VERSION"
+            echo "::error::Git tag $TAG does not match package version $PKG_VERSION (src/chotu_tts/_version.py)"
             exit 1
           fi
 
@@ -47,3 +80,16 @@ jobs:
 
       - name: Publish to PyPI (Trusted Publishing)
         uses: pypa/gh-action-pypi-publish@release/v1
+
+      - name: Create or update GitHub release
+        if: steps.ref.outputs.tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ref.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --verify-tag --generate-notes --title "$TAG"
+          fi

@@ -87,9 +87,10 @@ def test_config_consistency():
 def test_package_metadata():
     import importlib.metadata
 
+    import chotu_tts
     import chotu_tts.cli as cli
 
-    assert cli.__version__ == "0.3.0"
+    assert cli.__version__ == chotu_tts.__version__
     eps = importlib.metadata.entry_points()
     console = [e for e in eps.select(group="console_scripts") if e.name == "chotu-tts"]
     assert console, "console script 'chotu-tts' not installed"

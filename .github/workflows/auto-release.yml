@@ -1,0 +1,83 @@
+name: Auto release
+
+# Every push to main that touches src/ bumps the patch version, commits it,
+# tags vX.Y.Z and publishes through publish.yml. Bump minor/major yourself by
+# editing src/chotu_tts/_version.py before pushing.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/**"
+  workflow_dispatch:
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  bump-and-tag:
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(release):')
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      publish: ${{ steps.release.outputs.publish }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Bump version and push tag
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          VERSION_FILE="src/chotu_tts/_version.py"
+          CURRENT=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$VERSION_FILE")
+          LATEST_TAG=$(git tag --list 'v*.*.*' --sort=-v:refname | head -n 1)
+
+          echo "Current version: $CURRENT"
+          echo "Latest tag: ${LATEST_TAG:-none}"
+
+          if [ -z "$LATEST_TAG" ]; then
+            # First release: publish the version already in the repo.
+            TAG="v$CURRENT"
+          else
+            LATEST="${LATEST_TAG#v}"
+            if [ "$CURRENT" != "$LATEST" ]; then
+              # The version was bumped by hand: release it as-is.
+              TAG="v$CURRENT"
+            else
+              IFS=. read -r MAJOR MINOR PATCH <<< "$CURRENT"
+              NEXT="$MAJOR.$MINOR.$((PATCH + 1))"
+              sed -i "s/^__version__ = \".*\"$/__version__ = \"$NEXT\"/" "$VERSION_FILE"
+              git add "$VERSION_FILE"
+              git commit -m "chore(release): v$NEXT"
+              git push origin HEAD:main
+              TAG="v$NEXT"
+            fi
+          fi
+
+          git tag "$TAG"
+          git push origin "$TAG"
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: bump-and-tag
+    if: needs.bump-and-tag.outputs.publish == 'true'
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      ref: ${{ needs.bump-and-tag.outputs.tag }}

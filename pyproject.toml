@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "chotu-tts"
-version = "0.3.0"
+dynamic = ["version"]
 description = "Chotu-TTS v0.3: small, fast, streaming text-to-speech (ONNX + PyTorch)."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -45,6 +45,9 @@ Homepage = "https://github.com/KingNish24/chotu-tts"
 Repository = "https://github.com/KingNish24/chotu-tts"
 HuggingFace = "https://huggingface.co/KingNish/Chotu-TTS-v0.3"
 Demo = "https://huggingface.co/spaces/KingNish/Chotu-TTS"
+
+[tool.hatch.version]
+path = "src/chotu_tts/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/chotu_tts"]
