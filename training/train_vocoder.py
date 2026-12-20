@@ -351,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
                 "nothing to train. --steps is the TOTAL step count, not additional.",
                 flush=True,
             )
-    else:
+    elif not args.init_predictor:
         _maybe_init_feature_stats(predictor, train_rows)
 
     perceptual = None
