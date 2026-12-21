@@ -204,7 +204,7 @@ Token-level duplex (LLM tokens in, audio chunks out) needs the raw ONNX graph; s
 The `chotu-tts` wheel ships **inference only**. Data prep, training, and helper scripts live in this repo:
 
 - **[`data/README.md`](data/README.md)** — Kokoro-TTS dataset generation, alignment, 80 Hz feature extraction, and manifest pipeline.
-- **[`training/README.md`](training/README.md)** — 3-stage training recipe (duration → decoder → end-to-end with MPD/MRD + optional WSS/UTMOS), held-out eval, and [`scripts/`](training/README.md#helper-scripts) wrappers.
+- **[`training/README.md`](training/README.md)** — 3-stage training recipe (duration → decoder → end-to-end with MPD/MRD + optional WSS/UTMOS), held-out eval, streaming ONNX export, and [`scripts/`](training/README.md#helper-scripts) wrappers.
 - **[`examples/README.md`](examples/README.md)** — Runnable inference scripts plus the end-to-end Google Colab GPU notebook and local CPU walkthrough.
 
 ## Project Layout
@@ -216,7 +216,7 @@ src/chotu_tts/  # pip package (`chotu_tts`):
   inference/    # Backend interface + ONNX and PyTorch runtimes (batch + streaming)
   models/       # Shared v0.3 model definitions (predictor + ConvNeXt source-filter vocoder)
 data/           # Dataset generation, alignment, feature extraction (repo only)
-training/       # 3-stage training, discriminators, perceptual losses, eval (repo only)
+training/       # 3-stage training, discriminators, perceptual losses, eval, ONNX export (repo only)
 scripts/        # Convenience shell runners + checkpoint audio sampler (repo only)
 examples/       # Runnable inference examples + Colab training notebook (repo only)
 tests/          # Unit and integration tests

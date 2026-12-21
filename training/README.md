@@ -111,6 +111,25 @@ Located in `scripts/`:
 
 Override defaults with env vars like `PY`, `STEPS`, `BATCH`, `CROP`, `E2E_BATCH`, `E2E_CROP`, `INIT_VOC`, `OMP_NUM_THREADS`.
 
+## ONNX Export
+
+`training/export_onnx.py` exports the stateful streaming ONNX bundle from a checkpoint:
+
+- `<prefix>_fp32.onnx`
+- `<prefix>_int8.onnx`
+- `<prefix>_int8_min.onnx` (sub-1 MB)
+- `voices/*.bin` + `voices/index.json`
+- `vocab.json`
+- `stream_export_summary.json`
+
+```bash
+uv run --extra export python training/export_onnx.py \
+  --ckpt runs/v03_s3/checkpoints/v03_s3_latest.pt \
+  --out-dir runs/export/v03_stream
+```
+
+Without `--ckpt`/`--vocab` it uses the Hugging Face `chotu_tts_v0_3.pt` and `vocab.json`. Exported artifacts are gitignored; the HF repo remains canonical.
+
 ## Layout
 
 ```text
@@ -123,6 +142,9 @@ training/
   discriminators.py  # MPD + MRD discriminators (HiFi-GAN style) + hinge/FM losses
   perceptual.py      # Optional lazy WSS (WeSpeaker) + UTMOS losses
   eval.py            # Held-out evaluation helpers
+  export_onnx.py     # Streaming ONNX export (fp32 / int8 / sub-1 MB int8-min)
+  onnx_graph.py      # Graph dedup, ORT optimization, FFT/DSP MatMul detection
+  onnx_quant.py      # INT8/FP16 table packing, tensor-name minification
 ```
 
 ## Tests

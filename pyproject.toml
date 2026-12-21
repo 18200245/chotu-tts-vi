@@ -27,7 +27,9 @@ onnx = ["onnxruntime>=1.18", "misaki[en]>=0.7.0", "sounddevice>=0.4.6"]
 torch = ["torch>=2.2", "misaki[en]>=0.7.0", "sounddevice>=0.4.6"]
 play = ["sounddevice>=0.4.6"]
 data = ["soundfile>=0.12", "kokoro>=0.9", "tqdm>=4.66"]
+export = ["onnx>=1.16", "onnxruntime>=1.18", "torch>=2.2", "misaki[en]>=0.7.0"]
 all = [
+  "onnx>=1.16",
   "onnxruntime>=1.18",
   "torch>=2.2",
   "sounddevice>=0.4.6",
@@ -35,7 +37,7 @@ all = [
   "soundfile>=0.12",
   "kokoro>=0.9",
 ]
-dev = ["pytest>=8.0", "ruff>=0.6"]
+dev = ["pytest>=8.0", "ruff>=0.6", "onnx>=1.16"]
 
 [project.scripts]
 chotu-tts = "chotu_tts.cli:main"
