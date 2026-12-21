@@ -469,7 +469,10 @@ def main(argv: list[str] | None = None) -> int:
 
         # ---- Discriminator step ----
         # Keep vocoder synthesis in float32 (rfft/irfft/complex/phase cumsum).
-        wav_fake = voc(lf0, voi, mcep, bap, lat, energy, dec_spk).float()
+        # Detach lf0 into the harmonic phase oscillator: d/df0 of cos(k * cumsum(f0))
+        # produces chaotic gradients that drag predictor pitch downward; lf0 is trained
+        # cleanly via p_loss (delta_std_loss).
+        wav_fake = voc(lf0.detach(), voi, mcep, bap, lat, energy, dec_spk).float()
         with _amp_ctx():
             real_outs, _ = disc(wav_gt)
             fake_outs, _ = disc(wav_fake.detach())
