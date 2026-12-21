@@ -267,8 +267,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="Mixed precision mode (fp16 uses GradScaler on CUDA; bf16 needs no scaler)")
     ap.add_argument("--threads", type=int, default=4, help="torch.set_num_threads value")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--num-speakers", type=int, default=None,
+                    help="Number of speaker embeddings (default: inferred from checkpoint or 8)")
     ap.add_argument("--resume", default=None)
     args = ap.parse_args(argv)
+
+    model_cfg: dict[str, int] = {}
+    if args.num_speakers is not None:
+        model_cfg["num_speakers"] = int(args.num_speakers)
 
     cfg = TrainConfig(
         manifest=Path(args.manifest),
@@ -292,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
         device=args.device,
         seed=args.seed,
         resume=Path(args.resume) if args.resume else None,
+        model_cfg=model_cfg,
     )
 
     torch.manual_seed(cfg.seed)
@@ -299,6 +306,12 @@ def main(argv: list[str] | None = None) -> int:
     rng = np.random.default_rng(cfg.seed)
     rows = load_manifest(cfg.manifest)
     train_rows, val_rows = _split(rows, cfg.val_fraction, cfg.seed)
+
+    resume_ck = torch.load(cfg.resume, map_location="cpu", weights_only=False) if cfg.resume is not None else None
+    if resume_ck is not None and not cfg.model_cfg:
+        ck_cfg = resume_ck.get("model_config") or resume_ck.get("predictor_config")
+        if isinstance(ck_cfg, dict):
+            cfg.model_cfg = dict(ck_cfg)
 
     model = ChotuV03Predictor(cfg.model_cfg).to(cfg.device).train()
     trainable = _apply_stage_freezing(model, cfg.stage, cfg.stage1_scope)
@@ -318,8 +331,8 @@ def main(argv: list[str] | None = None) -> int:
     start_step = 0
     lr_step_offset = 0
 
-    if cfg.resume is not None:
-        ck = torch.load(cfg.resume, map_location="cpu", weights_only=False)
+    if resume_ck is not None:
+        ck = resume_ck
         model.load_state_dict(ck["model_state_dict"])
         if ck.get("optimizer_state_dict"):
             try:

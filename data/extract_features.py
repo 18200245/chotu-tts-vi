@@ -32,6 +32,8 @@ VOICES = [
 _WORKER_VOCAB: Path | None = None
 _WORKER_FEATS_DIR: Path | None = None
 _WORKER_COMPRESS: bool = False
+_WORKER_VOICE_TO_ID: dict[str, int] = {v: i for i, v in enumerate(VOICES)}
+_WORKER_LANG: str | None = None
 
 
 def _read_wav(path: str | Path) -> np.ndarray:
@@ -98,11 +100,19 @@ def _save_npz(path: Path, compress: bool, **arrays) -> None:
         np.savez(path, **arrays)
 
 
-def _worker_init(vocab_path: str, feats_dir: str, compress: bool) -> None:
-    global _WORKER_VOCAB, _WORKER_FEATS_DIR, _WORKER_COMPRESS
+def _worker_init(
+    vocab_path: str,
+    feats_dir: str,
+    compress: bool,
+    voice_to_id: dict[str, int] | None = None,
+    lang: str | None = None,
+) -> None:
+    global _WORKER_VOCAB, _WORKER_FEATS_DIR, _WORKER_COMPRESS, _WORKER_VOICE_TO_ID, _WORKER_LANG
     _WORKER_VOCAB = Path(vocab_path)
     _WORKER_FEATS_DIR = Path(feats_dir)
     _WORKER_COMPRESS = compress
+    _WORKER_VOICE_TO_ID = dict(voice_to_id) if voice_to_id is not None else {v: i for i, v in enumerate(VOICES)}
+    _WORKER_LANG = lang
 
 
 def _extract_one(task: tuple[int, dict, bool, float | None, float | None]) -> tuple[int, dict, np.ndarray | None]:
@@ -113,7 +123,7 @@ def _extract_one(task: tuple[int, dict, bool, float | None, float | None]) -> tu
     assert _WORKER_VOCAB is not None and _WORKER_FEATS_DIR is not None
     clip_id = row.get("id", "clip")
     voice = row.get("voice") or "af_bella"
-    spk_id = VOICES.index(voice) if voice in VOICES else 0
+    spk_id = _WORKER_VOICE_TO_ID.get(voice, 0)
     final_path = _WORKER_FEATS_DIR / f"{clip_id}.npz"
     raw_path = _WORKER_FEATS_DIR / f"{clip_id}.raw.npz"
 
@@ -138,7 +148,11 @@ def _extract_one(task: tuple[int, dict, bool, float | None, float | None]) -> tu
         rec["n_frames"] = t80
         return idx, rec, le
 
-    ids = np.asarray(text_to_phoneme_ids(row["text"], _WORKER_VOCAB, voice), dtype=np.int64)
+    row_lang = _WORKER_LANG or row.get("lang_code")
+    ids = np.asarray(
+        text_to_phoneme_ids(row["text"], _WORKER_VOCAB, voice, lang=row_lang),
+        dtype=np.int64,
+    )
     wav = _read_wav(row["audio_path"])
     t80 = n_frames_80hz(len(wav))
     durs = _durations_to_frames(row, t80, len(ids))
@@ -231,7 +245,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Extract 80 Hz features from a v0.3 manifest")
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--vocab", default=None, help="vocab.json (defaults to chotu_tts.cli.config v0.3)")
+    ap.add_argument("--vocab", default=None, help="vocab.json or Kokoro config.json (defaults to chotu_tts.cli.config v0.3)")
+    ap.add_argument("--lang", default=None, help="Override G2P language (e.g. 'vi' for vig2p)")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--workers", type=int, default=default_workers, help="Number of worker processes")
     ap.add_argument("--compress", action="store_true", help="Use np.savez_compressed (smaller files, slower)")
@@ -282,6 +297,13 @@ def main(argv: list[str] | None = None) -> int:
             e_mean = float(en["mean"])
             e_std = float(en["std"])
 
+    unique_voices = list(dict.fromkeys((r.get("voice") or "af_bella") for r in valid_rows))
+    if all(v in VOICES for v in unique_voices):
+        voice_list = list(VOICES)
+    else:
+        voice_list = unique_voices
+    voice_to_id = {v: i for i, v in enumerate(voice_list)}
+
     vocab_path = str(Path(args.vocab) if args.vocab else get_vocab_path())
     workers = max(1, int(args.workers))
     tasks = [(i, row, bool(args.resume), e_mean, e_std) for i, row in enumerate(valid_rows)]
@@ -292,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
         ProcessPoolExecutor(
             max_workers=workers,
             initializer=_worker_init,
-            initargs=(vocab_path, str(feats_dir), bool(args.compress)),
+            initargs=(vocab_path, str(feats_dir), bool(args.compress), voice_to_id, args.lang),
         )
         if workers > 1
         else _NullCtx()
@@ -300,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         pbar = _make_pbar(len(tasks), "extract")
         try:
             if ex is None:
-                _worker_init(vocab_path, str(feats_dir), bool(args.compress))
+                _worker_init(vocab_path, str(feats_dir), bool(args.compress), voice_to_id, args.lang)
                 for t in tasks:
                     results.append(_extract_one(t))
                     if pbar is not None:
@@ -350,6 +372,7 @@ def main(argv: list[str] | None = None) -> int:
             "formula": "z-scored log(rms(win=600, hop=300) + 1e-4)",
         },
         "n_clips": len(out_rows),
+        "voices": voice_list,
         "sample_rate": FS,
         "hop_samples": HOP_80HZ,
         "frame_rate_hz": 80,

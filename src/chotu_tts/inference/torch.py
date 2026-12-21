@@ -27,6 +27,7 @@ class TorchBackend(Backend):
         device: str = "cpu",
         sample_rate: int = 24000,
         num_threads: int | None = None,
+        vocab_path: str | None = None,
     ):
         self.model_path = str(model_path)
         self.device = torch.device(device)
@@ -38,19 +39,20 @@ class TorchBackend(Backend):
         ckpt = torch.load(self.model_path, map_location="cpu", weights_only=False)
         self.predictor = ChotuV03Predictor(ckpt["predictor_config"])
         self.vocoder = ChotuV03Vocoder(ckpt["vocoder_config"])
-        self.predictor.load_state_dict(ckpt["pred_state_dict"], strict=True)
+        pred_sd = ckpt.get("pred_state_dict") or ckpt.get("predictor_state_dict")
+        self.predictor.load_state_dict(pred_sd, strict=True)
         self.vocoder.load_state_dict(ckpt["vocoder_state_dict"], strict=True)
         self.predictor.to(self.device).eval()
         self.vocoder.to(self.device).eval()
 
         self.voices = list(ckpt.get("voices", []))
         self.voice_dim = int(self.predictor.voice_dim)
-        self.vocab_path = get_vocab_path()
+        self.vocab_path = vocab_path or get_vocab_path()
 
     # -- helpers -----------------------------------------------------------
     def _prepare(self, text: str, voice: str, kwargs: dict) -> tuple[list[int], torch.Tensor]:
         voice_path = kwargs.get("voice_path") or get_voice_path(voice)
-        ids = text_to_phoneme_ids(text, self.vocab_path, voice)
+        ids = text_to_phoneme_ids(text, self.vocab_path, voice, lang=kwargs.get("lang"))
         voice_vec = torch.from_numpy(load_voice(voice_path, dim=self.voice_dim)).to(
             self.device, dtype=torch.float32
         )

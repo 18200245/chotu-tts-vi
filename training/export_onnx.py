@@ -49,7 +49,7 @@ import torch.nn.functional as F
 from onnxruntime.quantization import QuantType, quantize_dynamic
 
 from chotu_tts.cli.hub import get_pt_model_path, get_vocab_path
-from chotu_tts.cli.textnorm import text_to_phoneme_ids
+from chotu_tts.cli.textnorm import load_vocab, text_to_phoneme_ids
 from chotu_tts.models.v03 import ChotuV03Predictor, ChotuV03Vocoder
 from chotu_tts.models.v03.predictor import apply_rope, exclusive_self_attention_proj
 from chotu_tts.models.v03.vocoder import (
@@ -617,7 +617,7 @@ def _load_checkpoint(ck_path: Path) -> tuple[ChotuV03Predictor, ChotuV03Vocoder,
     ck = torch.load(ck_path, map_location="cpu", weights_only=False)
     pred_cfg = ck.get("predictor_config") or ck.get("model_config") or {}
     voc_cfg = ck.get("vocoder_config") or {}
-    pred_sd = ck.get("pred_state_dict") or ck.get("model_state_dict")
+    pred_sd = ck.get("pred_state_dict") or ck.get("predictor_state_dict") or ck.get("model_state_dict")
     voc_sd = ck.get("vocoder_state_dict")
     if pred_sd is None or voc_sd is None:
         raise KeyError(f"{ck_path}: expected predictor + vocoder state dicts")
@@ -641,7 +641,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ckpt", type=str, default=None, help="Checkpoint (.pt). Default: HF chotu_tts_v0_3.pt")
     ap.add_argument("--out-dir", type=str, default=str(DEFAULT_OUT))
-    ap.add_argument("--vocab", type=str, default=None, help="vocab.json. Default: HF copy")
+    ap.add_argument("--vocab", type=str, default=None, help="vocab.json or Kokoro config.json. Default: HF copy")
+    ap.add_argument("--lang", type=str, default=None, help="G2P language for export smoke test (e.g. 'vi')")
+    ap.add_argument("--test-text", type=str, default=None, help="Custom smoke-test text for parity verification")
     ap.add_argument("--prefix", type=str, default="chotu_v0_3_stream")
     ap.add_argument("--creak-frames", type=int, default=32, help="0 keeps the full 64-frame creak bank")
     ap.add_argument("--chunk-size", type=int, default=8)
@@ -665,12 +667,22 @@ def main() -> None:
         voice_table[vi].tofile(str(vp))
         v_index[vname] = {"id": vi, "file": f"{vname}.bin", "dim": int(voice_table.shape[1]), "bytes": vp.stat().st_size}
     (voices_dir / "index.json").write_text(json.dumps(v_index, indent=2), encoding="utf-8")
-    shutil.copyfile(vocab_path, out_dir / "vocab.json")
+    vocab_dict = load_vocab(vocab_path)
+    (out_dir / "vocab.json").write_text(
+        json.dumps(vocab_dict, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     print(f"[Voices] Exported {len(voices)} external .bin files + vocab.json", flush=True)
 
     # 2. Build the streaming wrapper and check PyTorch streaming vs full-sentence PyTorch.
-    test_txt = "Good morning everyone, welcome back to the show. Today we have a really interesting story to share."
-    toks = text_to_phoneme_ids(test_txt, vocab_path, voices[0] if voices else "af_heart")
+    if args.test_text:
+        test_txt = args.test_text
+    elif (args.lang or "").strip().lower() == "vi":
+        test_txt = "Xin chào mọi người, hôm nay trời đẹp và gió thổi nhẹ qua hiên nhà."
+    else:
+        test_txt = "Good morning everyone, welcome back to the show. Today we have a really interesting story to share."
+    toks = text_to_phoneme_ids(
+        test_txt, out_dir / "vocab.json", voices[0] if voices else "af_heart", lang=args.lang
+    )
     ids_full = torch.tensor([toks], dtype=torch.long)
     spk_0 = torch.tensor([0], dtype=torch.long)
     vvec_0 = torch.from_numpy(voice_table[0:1])

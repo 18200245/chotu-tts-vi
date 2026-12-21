@@ -9,6 +9,8 @@ from __future__ import annotations
 import contextlib
 import multiprocessing as mp
 import os
+import re
+from types import SimpleNamespace
 import warnings
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -57,6 +59,97 @@ def resolve_dtype(name: str, device: str) -> torch.dtype:
     raise ValueError(f"Unsupported dtype: {name!r}. Expected one of 'fp32', 'bf16', 'fp16'.")
 
 
+def _resolve_asset(path_or_file: str | None, repo_id: str | None = None) -> str | None:
+    """Resolve a local file path or download a file from a Hugging Face repo."""
+    if not path_or_file:
+        return None
+    p = Path(path_or_file)
+    if p.exists():
+        return str(p.resolve())
+    if repo_id:
+        from huggingface_hub import hf_hub_download
+
+        return str(hf_hub_download(repo_id=repo_id, filename=path_or_file))
+    return str(p)
+
+
+def _split_vi_text(text: str) -> list[str]:
+    normalized = re.sub(r"\s+", " ", text.strip())
+    if not normalized:
+        return []
+    chunks: list[str] = []
+    start = 0
+    for match in re.finditer(r'[.!?…]+(?:["”’)]*)', normalized):
+        end = match.end()
+        if end < len(normalized) and not normalized[end].isspace():
+            continue
+        chunk = normalized[start:end].strip()
+        if chunk:
+            chunks.append(chunk)
+        start = end
+    remainder = normalized[start:].strip()
+    if remainder:
+        chunks.append(remainder)
+    return chunks
+
+
+class _ViG2PPipeline:
+    """Lightweight Vietnamese G2P + voicepack loader backed by vig2p."""
+
+    def __init__(self, repo_id: str | None = None, voicepack: str | None = None) -> None:
+        self.repo_id = repo_id
+        self.voicepack = voicepack
+
+    def __call__(self, text: str, voice: str | None = None):
+        from vig2p import phonemize_text  # type: ignore
+
+        for chunk in _split_vi_text(text):
+            ph = str(phonemize_text(chunk)).strip()
+            if ph:
+                yield SimpleNamespace(phonemes=ph, tokens=None)
+
+    def load_voice(self, voice: str) -> torch.Tensor:
+        candidates: list[str] = []
+        if self.voicepack:
+            vp = Path(self.voicepack)
+            if vp.is_dir():
+                candidates.append(str(vp / f"{voice}.pt"))
+            else:
+                candidates.append(self.voicepack)
+        else:
+            candidates.append(voice if voice.endswith(".pt") else f"{voice}.pt")
+            candidates.append(f"voicepacks/{voice}.pt")
+
+        last_err: Exception | None = None
+        for cand in candidates:
+            try:
+                resolved = _resolve_asset(cand, repo_id=self.repo_id)
+                if resolved and Path(resolved).exists():
+                    try:
+                        return torch.load(resolved, map_location="cpu", weights_only=True)
+                    except Exception:
+                        return torch.load(resolved, map_location="cpu", weights_only=False)
+            except Exception as exc:
+                last_err = exc
+        raise FileNotFoundError(
+            f"Could not resolve Vietnamese voicepack for {voice!r} "
+            f"(voicepack={self.voicepack!r}, repo_id={self.repo_id!r})"
+        ) from last_err
+
+
+def _build_g2p_pipeline(
+    lang_code: str,
+    *,
+    repo_id: str | None = None,
+    voicepack: str | None = None,
+) -> Any:
+    if (lang_code or "").strip().lower() == "vi":
+        return _ViG2PPipeline(repo_id=repo_id, voicepack=voicepack)
+    from kokoro import KPipeline  # type: ignore
+
+    return KPipeline(lang_code=lang_code, model=False)
+
+
 class BatchedKModel:
     """True-batching wrapper around a single ``kokoro.KModel`` instance."""
 
@@ -80,12 +173,19 @@ class BatchedKModel:
         repo_id: str | None = None,
         device: str = "cpu",
         dtype: str = "fp32",
+        model_path: str | None = None,
+        config_path: str | None = None,
     ) -> "BatchedKModel":
         """Load exactly ONE ``KModel`` instance and wrap it."""
         from kokoro import KModel  # type: ignore
 
         resolved_repo = repo_id or "hexgrad/Kokoro-82M"
-        model = KModel(repo_id=resolved_repo)
+        resolved_model = _resolve_asset(model_path, repo_id=repo_id)
+        resolved_config = _resolve_asset(config_path, repo_id=repo_id)
+        if resolved_model or resolved_config:
+            model = KModel(repo_id=resolved_repo, config=resolved_config, model=resolved_model)
+        else:
+            model = KModel(repo_id=resolved_repo)
         return cls(model, device=device, dtype=dtype, repo_id=resolved_repo)
 
     def encode_phonemes(self, phonemes: str) -> list[int]:
@@ -330,8 +430,6 @@ def _process_job_batch(
     on_progress: Callable[[int], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Run G2P + bucketed batched synthesis for a slice of jobs."""
-    from kokoro import KPipeline  # type: ignore
-
     records = g2p_records(pipe, jobs, offset=offset)
     if not records:
         return []
@@ -347,6 +445,7 @@ def _process_job_batch(
     rows: list[dict[str, Any]] = []
     wav_dir = out_dir / "wavs"
     wav_dir.mkdir(parents=True, exist_ok=True)
+    kpipeline_cls: Any = None
 
     for batch in buckets:
         ph_list = [item["phonemes"] for item in batch]
@@ -356,7 +455,9 @@ def _process_job_batch(
         for item, (wav_t, dur_t) in zip(batch, outputs):
             tks = item.get("tokens")
             if tks is not None:
-                KPipeline.join_timestamps(tks, dur_t)
+                if kpipeline_cls is None:
+                    from kokoro import KPipeline as kpipeline_cls  # type: ignore
+                kpipeline_cls.join_timestamps(tks, dur_t)
 
             sid = item["sample_id"]
             entry = partial.get(sid)
@@ -430,6 +531,9 @@ def _mp_worker_init(
     device_queue: Any,
     lang_code: str,
     repo_id: str | None,
+    model_path: str | None,
+    config_path: str | None,
+    voicepack: str | None,
     dtype: str,
     out_dir: str,
     sample_rate: int,
@@ -442,10 +546,14 @@ def _mp_worker_init(
     torch.set_num_threads(1)
 
     device = device_queue.get()
-    from kokoro import KPipeline  # type: ignore
-
-    pipe = KPipeline(lang_code=lang_code, model=False)
-    model = BatchedKModel.from_pretrained(repo_id=repo_id, device=device, dtype=dtype)
+    pipe = _build_g2p_pipeline(lang_code, repo_id=repo_id, voicepack=voicepack)
+    model = BatchedKModel.from_pretrained(
+        repo_id=repo_id,
+        device=device,
+        dtype=dtype,
+        model_path=model_path,
+        config_path=config_path,
+    )
     io_pool = ThreadPoolExecutor(max_workers=io_workers) if io_workers > 0 else None
     _MP_WORKER.update(
         pipe=pipe,
@@ -507,6 +615,9 @@ def run_batched_generation(
     io_workers: int = 2,
     workers: int = 1,
     repo_id: str | None = None,
+    model_path: str | None = None,
+    config_path: str | None = None,
+    voicepack: str | None = None,
     on_progress: Callable[[int], None] | None = None,
     on_row: Callable[[dict[str, Any]], None] | None = None,
 ) -> list[dict[str, Any]]:
@@ -523,11 +634,15 @@ def run_batched_generation(
 
     # Single worker process: run directly in-process for fast startup and zero pickle overhead.
     if len(worker_devices) == 1:
-        from kokoro import KPipeline  # type: ignore
-
         device = worker_devices[0]
-        pipe = KPipeline(lang_code=lang_code, model=False)
-        model = BatchedKModel.from_pretrained(repo_id=repo_id, device=device, dtype=dtype)
+        pipe = _build_g2p_pipeline(lang_code, repo_id=repo_id, voicepack=voicepack)
+        model = BatchedKModel.from_pretrained(
+            repo_id=repo_id,
+            device=device,
+            dtype=dtype,
+            model_path=model_path,
+            config_path=config_path,
+        )
         voice_cache: dict[str, torch.Tensor] = {}
 
         if io_workers > 0:
@@ -585,6 +700,9 @@ def run_batched_generation(
             device_queue,
             lang_code,
             repo_id,
+            model_path,
+            config_path,
+            voicepack,
             dtype,
             str(out_path.resolve()),
             sample_rate,

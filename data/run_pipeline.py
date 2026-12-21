@@ -34,6 +34,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lang-code", default="a")
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--device", default="auto")
+    ap.add_argument("--batch-size", type=int, default=8)
+    ap.add_argument("--kokoro-repo", default=None)
+    ap.add_argument("--kokoro-model", default=None)
+    ap.add_argument("--kokoro-config", default=None)
+    ap.add_argument("--voicepack", default=None)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
 
@@ -42,8 +48,34 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    cmd = [py, str(root / "generate_kokoro_dataset.py"), "--input", args.input, "--out-dir", str(out),
-           "--voice", args.voice, "--lang-code", args.lang_code, "--speed", str(args.speed), "--limit", str(args.limit)]
+    cmd = [
+        py,
+        str(root / "generate_kokoro_dataset.py"),
+        "--input",
+        args.input,
+        "--out-dir",
+        str(out),
+        "--voice",
+        args.voice,
+        "--lang-code",
+        args.lang_code,
+        "--speed",
+        str(args.speed),
+        "--limit",
+        str(args.limit),
+        "--device",
+        args.device,
+        "--batch-size",
+        str(args.batch_size),
+    ]
+    if args.kokoro_repo:
+        cmd.extend(["--kokoro-repo", args.kokoro_repo])
+    if args.kokoro_model:
+        cmd.extend(["--kokoro-model", args.kokoro_model])
+    if args.kokoro_config:
+        cmd.extend(["--kokoro-config", args.kokoro_config])
+    if args.voicepack:
+        cmd.extend(["--voicepack", args.voicepack])
     if args.dry_run:
         cmd.append("--dry-run")
     run(cmd)

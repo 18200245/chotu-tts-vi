@@ -108,7 +108,7 @@ class OnnxBackend(Backend):
         voice_path = kwargs.get("voice_path")
         if not voice_path:
             raise ValueError("voice_path is required for ONNX inference.")
-        ids = text_to_phoneme_ids(text, self.vocab_path, voice)
+        ids = text_to_phoneme_ids(text, self.vocab_path, voice, lang=kwargs.get("lang"))
         voice_vec = load_voice(voice_path, dim=self.voice_dim)
         return ids, voice_vec
 

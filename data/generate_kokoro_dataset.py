@@ -210,6 +210,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="Inference dtype (fp16 falls back to fp32 on CPU)")
     ap.add_argument("--io-workers", type=int, default=2,
                     help="Background threads for async WAV writes")
+    ap.add_argument("--kokoro-repo", default=None,
+                    help="Optional Hugging Face repo ID for custom Kokoro weights (e.g. xkore2908/ngoc_huyen_new)")
+    ap.add_argument("--kokoro-model", default=None,
+                    help="Local path or filename in --kokoro-repo for Kokoro .pth weights")
+    ap.add_argument("--kokoro-config", default=None,
+                    help="Local path or filename in --kokoro-repo for Kokoro config.json")
+    ap.add_argument("--voicepack", default=None,
+                    help="Local path, directory, or filename in --kokoro-repo for .pt voicepack")
     ap.add_argument("--dry-run", action="store_true", help="Write metadata only (no Kokoro/audio). Useful for testing pipeline.")
     args = ap.parse_args(argv)
 
@@ -291,6 +299,10 @@ def main(argv: list[str] | None = None) -> int:
                 dtype=args.dtype,
                 io_workers=args.io_workers,
                 workers=args.workers,
+                repo_id=args.kokoro_repo,
+                model_path=args.kokoro_model,
+                config_path=args.kokoro_config,
+                voicepack=args.voicepack,
                 on_progress=_on_progress,
                 on_row=_on_row,
             )

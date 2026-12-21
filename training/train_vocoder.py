@@ -194,6 +194,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="Mixed precision mode (fp16 uses GradScaler on CUDA; bf16 needs no scaler)")
     ap.add_argument("--threads", type=int, default=2, help="torch.set_num_threads value")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--num-speakers", type=int, default=None,
+                    help="Number of speaker embeddings (default: inferred from checkpoint or 8)")
     ap.add_argument("--resume", default=None)
     ap.add_argument("--init-ckpt", default=None, help="Optional .pt with vocoder_state_dict to initialize")
     ap.add_argument("--init-predictor", default=None,
@@ -239,18 +241,31 @@ def main(argv: list[str] | None = None) -> int:
     init_pred_ck = torch.load(args.init_predictor, map_location="cpu", weights_only=False) if args.init_predictor else None
     resume_ck = torch.load(args.resume, map_location="cpu", weights_only=False) if args.resume else None
 
-    pred_model_cfg = (
-        (resume_ck.get("predictor_config") or resume_ck.get("model_config")) if resume_ck else None
-    ) or (
-        (init_pred_ck.get("model_config") or init_pred_ck.get("predictor_config")) if init_pred_ck else None
-    ) or {}
+    pred_model_cfg = dict(
+        (
+            (resume_ck.get("predictor_config") or resume_ck.get("model_config")) if resume_ck else None
+        )
+        or (
+            (init_pred_ck.get("model_config") or init_pred_ck.get("predictor_config")) if init_pred_ck else None
+        )
+        or {}
+    )
+    if args.num_speakers is not None:
+        pred_model_cfg["num_speakers"] = int(args.num_speakers)
     voc_model_cfg = (
         (resume_ck.get("vocoder_config") if resume_ck else None)
         or (init_ck.get("vocoder_config") if init_ck else None)
         or {}
     )
 
+    # Collect ordered voice names from manifest for checkpoint metadata.
+    spk_to_voice: dict[int, str] = {}
+    for r in rows:
+        sid = int(r.get("spk_id", 0))
+        if sid not in spk_to_voice and r.get("voice"):
+            spk_to_voice[sid] = str(r["voice"])
     predictor = ChotuV03Predictor(pred_model_cfg).to(args.device).train()
+    ckpt_voices = [spk_to_voice.get(i, f"voice_{i}") for i in range(predictor.num_speakers)]
     voc = ChotuV03Vocoder(voc_model_cfg).to(args.device).train()
     if args.disc_size == "small":
         disc = CombinedDiscriminators(
@@ -565,6 +580,7 @@ def main(argv: list[str] | None = None) -> int:
                 "vocoder_state_dict": voc.state_dict(),
                 "predictor_config": predictor.config(),
                 "predictor_state_dict": predictor.state_dict(),
+                "voices": ckpt_voices,
                 "disc_state_dict": disc.state_dict(),
                 "opt_g_state_dict": opt_g.state_dict(),
                 "opt_d_state_dict": opt_d.state_dict(),
