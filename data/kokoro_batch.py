@@ -177,13 +177,32 @@ class BatchedKModel:
         config_path: str | None = None,
     ) -> "BatchedKModel":
         """Load exactly ONE ``KModel`` instance and wrap it."""
-        from kokoro import KModel  # type: ignore
+        try:
+            from kokoro_vietnamese._kokoro import KModel  # type: ignore
+        except ImportError:
+            from kokoro import KModel  # type: ignore
 
         resolved_repo = repo_id or "hexgrad/Kokoro-82M"
         resolved_model = _resolve_asset(model_path, repo_id=repo_id)
         resolved_config = _resolve_asset(config_path, repo_id=repo_id)
         if resolved_model or resolved_config:
             model = KModel(repo_id=resolved_repo, config=resolved_config, model=resolved_model)
+            # Verify custom checkpoint weights loaded cleanly (avoid silent strict=False drops).
+            if resolved_model:
+                raw = torch.load(resolved_model, map_location="cpu", weights_only=False)
+                if isinstance(raw, dict):
+                    for key, sd in raw.items():
+                        if not (isinstance(sd, dict) and hasattr(model, key)):
+                            continue
+                        cleaned = {
+                            (k[7:] if k.startswith("module.") else k): v for k, v in sd.items()
+                        }
+                        res = getattr(model, key).load_state_dict(cleaned, strict=False)
+                        if res.missing_keys:
+                            raise RuntimeError(
+                                f"Custom Kokoro checkpoint {resolved_model!r} is missing "
+                                f"{len(res.missing_keys)} keys in '{key}': {res.missing_keys[:5]}"
+                            )
         else:
             model = KModel(repo_id=resolved_repo)
         return cls(model, device=device, dtype=dtype, repo_id=resolved_repo)
