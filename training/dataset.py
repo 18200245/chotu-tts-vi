@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -56,17 +57,12 @@ def load_manifest(path: str | Path) -> list[dict[str, Any]]:
     return rows
 
 
-def load_sample(row: dict[str, Any]) -> Sample:
-    feat_path = row.get("feat_path")
-    if not feat_path:
-        raise ValueError(
-            f"Manifest row {row.get('id')!r} has no 'feat_path'. "
-            "Run data/extract_features.py first."
-        )
+@lru_cache(maxsize=16384)
+def _load_sample_cached(feat_path: str, mtime_ns: int, fallback_spk_id: int) -> Sample:
     with np.load(feat_path) as z:
         return Sample(
             ids=np.asarray(z["ids"], dtype=np.int64),
-            spk_id=int(z["spk_id"]) if "spk_id" in z else int(row.get("spk_id", 0)),
+            spk_id=int(z["spk_id"]) if "spk_id" in z else fallback_spk_id,
             durs=np.asarray(z["durs"], dtype=np.int64),
             mcep=np.asarray(z["mcep"], dtype=np.float32),
             bap=np.asarray(z["bap"], dtype=np.float32),
@@ -74,6 +70,17 @@ def load_sample(row: dict[str, Any]) -> Sample:
             voicing=np.asarray(z["voicing"], dtype=np.float32),
             energy=np.asarray(z["energy"], dtype=np.float32),
         )
+
+
+def load_sample(row: dict[str, Any]) -> Sample:
+    feat_path = row.get("feat_path")
+    if not feat_path:
+        raise ValueError(
+            f"Manifest row {row.get('id')!r} has no 'feat_path'. "
+            "Run data/extract_features.py first."
+        )
+    p = Path(feat_path)
+    return _load_sample_cached(str(p), p.stat().st_mtime_ns, int(row.get("spk_id", 0)))
 
 
 def frame_positions(durs: np.ndarray, start: int, n_frames: int) -> tuple[np.ndarray, np.ndarray]:
