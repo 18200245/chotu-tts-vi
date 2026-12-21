@@ -414,6 +414,7 @@ def main(argv: list[str] | None = None) -> int:
 
     t0 = time.perf_counter()
     pred_frozen: bool | None = None
+    best_score = float("-inf")
     for step in range(start_step, args.steps):
         freeze_pred = step < args.freeze_pred_steps
         if freeze_pred and pred_frozen is not True:
@@ -607,6 +608,35 @@ def main(argv: list[str] | None = None) -> int:
                     f"[eval {step + 1:5d}] " + " ".join(f"{k}={v:.4f}" for k, v in metrics.items()),
                     flush=True,
                 )
+                # Track and save best E2E checkpoint after predictor unfreezes.
+                if (
+                    not freeze_pred
+                    and metrics.get("dur_r", 0.0) >= 0.94
+                    and 0.94 <= metrics.get("dur_ratio", 0.0) <= 1.06
+                ):
+                    score = float(metrics.get("mel_sim", 0.0)) + 0.5 * float(metrics.get("wss_sim", 0.0))
+                    if score > best_score:
+                        best_score = score
+                        best_state = {
+                            "stage": 3,
+                            "step": step + 1,
+                            "best_score": best_score,
+                            "best_metrics": dict(metrics),
+                            "vocoder_config": voc.config() if hasattr(voc, "config") else {},
+                            "vocoder_state_dict": voc.state_dict(),
+                            "predictor_config": predictor.config(),
+                            "predictor_state_dict": predictor.state_dict(),
+                            "voices": ckpt_voices,
+                            "disc_state_dict": disc.state_dict(),
+                            "opt_g_state_dict": opt_g.state_dict(),
+                            "opt_d_state_dict": opt_d.state_dict(),
+                            "train_config": cfg,
+                        }
+                        _save(ckpt_dir / "v03_s3_best.pt", best_state)
+                        print(
+                            f"[best] step={step + 1} score={best_score:.4f} -> {ckpt_dir / 'v03_s3_best.pt'}",
+                            flush=True,
+                        )
 
         if args.sample_every > 0 and sample_ids_t is not None and sample_spk_t is not None and (
             (step + 1) % args.sample_every == 0 or (step + 1) == args.steps

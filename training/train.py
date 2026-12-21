@@ -277,12 +277,33 @@ def main(argv: list[str] | None = None) -> int:
                     help="Weight for log-F0 loss (increase e.g. 3.0 for tonal languages like Vietnamese)")
     ap.add_argument("--num-speakers", type=int, default=None,
                     help="Number of speaker embeddings (default: inferred from checkpoint or 8)")
+    ap.add_argument("--enc-dim", type=int, default=None, help="Predictor encoder dim (default: 96)")
+    ap.add_argument("--enc-heads", type=int, default=None, help="Predictor encoder heads (default: 4)")
+    ap.add_argument("--enc-loops", type=int, default=None, help="Predictor encoder loops (default: 4)")
+    ap.add_argument("--dec-dim", type=int, default=None, help="Predictor decoder dim (default: 160)")
+    ap.add_argument("--dec-heads", type=int, default=None, help="Predictor decoder heads (default: 4)")
+    ap.add_argument("--dec-loops", type=int, default=None, help="Predictor decoder loops (default: 4)")
+    ap.add_argument("--voice-dim", type=int, default=None,
+                    help="Total voice embedding dim (default: enc_dim + 128)")
     ap.add_argument("--resume", default=None)
     args = ap.parse_args(argv)
 
     model_cfg: dict[str, int] = {}
     if args.num_speakers is not None:
         model_cfg["num_speakers"] = int(args.num_speakers)
+    for k, v in (
+        ("enc_dim", args.enc_dim),
+        ("enc_heads", args.enc_heads),
+        ("enc_loops", args.enc_loops),
+        ("dec_dim", args.dec_dim),
+        ("dec_heads", args.dec_heads),
+        ("dec_loops", args.dec_loops),
+        ("voice_dim", args.voice_dim),
+    ):
+        if v is not None:
+            model_cfg[k] = int(v)
+    if "enc_dim" in model_cfg and "voice_dim" not in model_cfg:
+        model_cfg["voice_dim"] = model_cfg["enc_dim"] + 128
 
     cfg = TrainConfig(
         manifest=Path(args.manifest),
@@ -317,10 +338,12 @@ def main(argv: list[str] | None = None) -> int:
     train_rows, val_rows = _split(rows, cfg.val_fraction, cfg.seed)
 
     resume_ck = torch.load(cfg.resume, map_location="cpu", weights_only=False) if cfg.resume is not None else None
-    if resume_ck is not None and not cfg.model_cfg:
+    if resume_ck is not None:
         ck_cfg = resume_ck.get("model_config") or resume_ck.get("predictor_config")
         if isinstance(ck_cfg, dict):
-            cfg.model_cfg = dict(ck_cfg)
+            merged = dict(ck_cfg)
+            merged.update(cfg.model_cfg)
+            cfg.model_cfg = merged
 
     model = ChotuV03Predictor(cfg.model_cfg).to(cfg.device).train()
     trainable = _apply_stage_freezing(model, cfg.stage, cfg.stage1_scope)
