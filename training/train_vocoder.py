@@ -28,7 +28,7 @@ import torch.nn.functional as F
 
 from chotu_tts.models.v03 import ChotuV03Predictor, ChotuV03Vocoder
 from training.config import TrainConfig, lr_scale
-from training.dataset import HOP_80HZ, build_vocoder_batch, load_manifest
+from training.dataset import HOP_80HZ, build_vocoder_batch, load_manifest, load_sample
 from training.discriminators import (
     CombinedDiscriminators,
     disc_hinge_loss,
@@ -225,6 +225,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--eval-utmos", action="store_true", help="Load UTMOS for eval even if not a training loss")
     ap.add_argument("--perceptual-device", default=None,
                     help="Device for WSS/UTMOS models (default: --device; 'cpu' saves GPU memory)")
+    ap.add_argument("--sample-every", type=int, default=0,
+                    help="Generate a preview WAV every N steps into <out-dir>/samples/ (0 = off)")
+    ap.add_argument("--sample-text", default=None,
+                    help="Text to synthesize for periodic preview WAVs (requires --sample-vocab; defaults to first val sample)")
+    ap.add_argument("--sample-vocab", default=None,
+                    help="vocab.json or Kokoro config.json for --sample-text")
+    ap.add_argument("--sample-lang", default=None,
+                    help="G2P language for --sample-text (e.g. 'vi')")
     args = ap.parse_args(argv)
 
     torch.manual_seed(args.seed)
@@ -266,6 +274,23 @@ def main(argv: list[str] | None = None) -> int:
             spk_to_voice[sid] = str(r["voice"])
     predictor = ChotuV03Predictor(pred_model_cfg).to(args.device).train()
     ckpt_voices = [spk_to_voice.get(i, f"voice_{i}") for i in range(predictor.num_speakers)]
+
+    sample_ids_t: torch.Tensor | None = None
+    sample_spk_t: torch.Tensor | None = None
+    if args.sample_every > 0:
+        if args.sample_text and args.sample_vocab:
+            from chotu_tts.cli.textnorm import text_to_phoneme_ids
+
+            s_ids = text_to_phoneme_ids(
+                args.sample_text, args.sample_vocab, ckpt_voices[0], lang=args.sample_lang
+            )
+            sample_ids_t = torch.tensor([s_ids], dtype=torch.long, device=args.device)
+            sample_spk_t = torch.tensor([0], dtype=torch.long, device=args.device)
+        else:
+            s0 = load_sample(val_rows[0])
+            sample_ids_t = torch.tensor([s0.ids.tolist()], dtype=torch.long, device=args.device)
+            sample_spk_t = torch.tensor([s0.spk_id], dtype=torch.long, device=args.device)
+        (out_dir / "samples").mkdir(parents=True, exist_ok=True)
     voc = ChotuV03Vocoder(voc_model_cfg).to(args.device).train()
     if args.disc_size == "small":
         disc = CombinedDiscriminators(
@@ -570,6 +595,29 @@ def main(argv: list[str] | None = None) -> int:
                     f"[eval {step + 1:5d}] " + " ".join(f"{k}={v:.4f}" for k, v in metrics.items()),
                     flush=True,
                 )
+
+        if args.sample_every > 0 and sample_ids_t is not None and sample_spk_t is not None and (
+            (step + 1) % args.sample_every == 0 or (step + 1) == args.steps
+        ):
+            import soundfile as sf
+
+            predictor.eval()
+            voc.eval()
+            with torch.inference_mode():
+                _, s_lf0, s_voi, s_mcep, s_bap, s_lat, s_energy = predictor.infer_single(
+                    sample_ids_t, sample_spk_t
+                )
+                s_dec_spk = predictor.get_dec_spk(sample_spk_t)
+                s_wav = voc(
+                    s_lf0, s_voi, s_mcep, s_bap, s_lat, s_energy, s_dec_spk
+                ).squeeze(0).detach().cpu().numpy().astype(np.float32)
+            if not freeze_pred:
+                predictor.train()
+            voc.train()
+            sample_path = out_dir / "samples" / f"step_{step + 1:06d}.wav"
+            sf.write(str(sample_path), s_wav, FS)
+            sf.write(str(out_dir / "samples" / "latest.wav"), s_wav, FS)
+            print(f"[sample] {sample_path} ({len(s_wav) / FS:.2f}s)", flush=True)
 
         budget_hit = bool(args.max_minutes) and (time.perf_counter() - t0 >= args.max_minutes * 60)
         if (step + 1) % args.save_every == 0 or (step + 1) == args.steps or budget_hit:
