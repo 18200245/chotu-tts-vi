@@ -286,7 +286,16 @@ class BatchedKModel:
             t_en = self.model.text_encoder(input_ids, input_lengths, text_mask)
             aln_for_t_en = pred_aln_trg if t_en.dtype == pred_aln_trg.dtype else pred_aln_trg.to(t_en.dtype)
             asr = t_en @ aln_for_t_en
-            audio = self.model.decoder(asr, f0_pred, n_pred, ref_s[:, :128]).reshape(batch_size, -1)
+            # Run iSTFTNet decoder in fp32 to avoid BComplex32 / ComplexHalf CUDA errors under bf16/fp16 autocast.
+            dec_ctx = (
+                torch.autocast(device_type="cuda", enabled=False)
+                if use_autocast
+                else contextlib.nullcontext()
+            )
+            with dec_ctx:
+                audio = self.model.decoder(
+                    asr.float(), f0_pred.float(), n_pred.float(), ref_s[:, :128].float()
+                ).reshape(batch_size, -1)
 
         outputs: list[tuple[torch.Tensor, torch.Tensor]] = []
         for b in range(batch_size):
