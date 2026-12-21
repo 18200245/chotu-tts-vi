@@ -254,7 +254,7 @@ def test_bap_loss_is_l1():
     target = torch.ones(1, 1, 2)
     mask = torch.ones(1, 1)  # [B, T]
     l1 = _bap_loss(pred, target, mask).item()
-    assert l1 == pytest.approx(0.002, abs=1e-6)
+    assert l1 == pytest.approx(0.001, abs=1e-6)
     # The old BCE-with-logits on the squashed value has a large floor.
     old = torch.nn.functional.binary_cross_entropy_with_logits(pred, target).item()
     assert old > 0.3

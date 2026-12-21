@@ -161,6 +161,7 @@ def _predictor_loss_cfg(args, out_dir: Path) -> TrainConfig:
         out_dir=out_dir,
         stage=3,
         dur_loss="mse",
+        w_lf0=args.w_lf0,
         w_latent=args.pred_w_latent,
     )
 
@@ -215,6 +216,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--w-mel", type=float, default=15.0)
     ap.add_argument("--w-spec", type=float, default=1.0)
     ap.add_argument("--w-pred", type=float, default=1.0, help="Predictor feature/duration loss weight")
+    ap.add_argument("--w-lf0", type=float, default=1.0,
+                    help="Weight for log-F0 loss inside predictor loss (e.g. 3.0 for Vietnamese)")
     ap.add_argument("--freeze-pred-steps", type=int, default=0,
                     help="Freeze predictor and feed GT features to vocoder for the first N steps")
     ap.add_argument("--pred-w-latent", type=float, default=0.0,

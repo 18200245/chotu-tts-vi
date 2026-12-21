@@ -273,6 +273,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="Mixed precision mode (fp16 uses GradScaler on CUDA; bf16 needs no scaler)")
     ap.add_argument("--threads", type=int, default=4, help="torch.set_num_threads value")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--w-lf0", type=float, default=1.0,
+                    help="Weight for log-F0 loss (increase e.g. 3.0 for tonal languages like Vietnamese)")
     ap.add_argument("--num-speakers", type=int, default=None,
                     help="Number of speaker embeddings (default: inferred from checkpoint or 8)")
     ap.add_argument("--resume", default=None)
@@ -305,6 +307,7 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         resume=Path(args.resume) if args.resume else None,
         model_cfg=model_cfg,
+        w_lf0=args.w_lf0,
     )
 
     torch.manual_seed(cfg.seed)

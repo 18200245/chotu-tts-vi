@@ -5,9 +5,11 @@ import torch
 
 def masked_l1(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     m = mask.clamp(min=0.0)
+    channels = 1
     if pred.dim() == 3:
         m = m.unsqueeze(-1)
-    return (torch.abs(pred - target) * m).sum() / m.sum().clamp(min=1.0)
+        channels = pred.shape[-1]
+    return (torch.abs(pred - target) * m).sum() / (m.sum() * channels).clamp(min=1.0)
 
 
 def masked_bce_logits(logits: torch.Tensor, target: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
@@ -20,9 +22,11 @@ def masked_bce_logits(logits: torch.Tensor, target: torch.Tensor, mask: torch.Te
 
 def masked_mse(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     m = mask.clamp(min=0.0)
+    channels = 1
     if pred.dim() == 3:
         m = m.unsqueeze(-1)
-    return (((pred - target) ** 2) * m).sum() / m.sum().clamp(min=1.0)
+        channels = pred.shape[-1]
+    return (((pred - target) ** 2) * m).sum() / (m.sum() * channels).clamp(min=1.0)
 
 
 def delta_std_loss(
