@@ -11,9 +11,15 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 import time
 from contextlib import nullcontext
 from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (str(_REPO_ROOT), str(_REPO_ROOT / "src")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import numpy as np
 import torch
